@@ -114,7 +114,7 @@ struct LiveWallpaperStatus: View {
                 Text(content.title)
                 Divider()
                 if controller.canInteract {
-                    Button(controller.isInteracting ? "退出网页交互（Esc）" : "进入网页壁纸交互") {
+                    Button(controller.isInteracting ? "退出壁纸交互（Esc）" : "进入壁纸交互") {
                         if controller.isInteracting { controller.endInteraction() }
                         else { controller.beginInteraction() }
                     }

@@ -364,9 +364,9 @@ private struct WorkshopDetailPanel: View {
     @ViewBuilder
     private func actions(isDownloading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if item.isDownloaded, item.type == .web {
+            if item.isDownloaded, item.isInteractive {
                 HStack {
-                    Text(desktopInput == .off ? "网页交互" : "网页交互 · \(desktopInput.shortTitle)")
+                    Text(desktopInput == .off ? "壁纸交互" : "壁纸交互 · \(desktopInput.shortTitle)")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     WebWallpaperInteractionButton(item: item)

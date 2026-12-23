@@ -73,6 +73,14 @@ nonisolated struct WorkshopItem: Identifiable, Hashable, Codable, Sendable {
 }
 
 nonisolated extension WorkshopItem {
+    /// 场景里有响应点按或拖拽的图层（读取结果有缓存）
+    var respondsToClicks: Bool {
+        type == .scene && localFolder.map { SceneTextInspector.info(for: $0).respondsToClicks } == true
+    }
+
+    /// 可以在桌面上用鼠标操作
+    var isInteractive: Bool { type == .web || respondsToClicks }
+
     /// 从本地文件夹读取 project.json
     static func load(from folder: URL, computeSize: Bool = true) -> WorkshopItem? {
         let projectURL = folder.appendingPathComponent("project.json")

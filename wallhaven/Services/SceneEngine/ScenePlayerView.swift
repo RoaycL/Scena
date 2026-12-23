@@ -13,12 +13,35 @@ import QuartzCore
 protocol WorkshopRenderingView: LivePlaybackView {
     var state: WorkshopPlayerNSView.State { get }
     func pushPointer(u: CGFloat, v: CGFloat)
+    /// 桌面上的鼠标操作。x、y 是视图内的坐标（左上角为原点）
+    func forwardPointer(_ type: DesktopPointerEvent.Kind, x: CGFloat, y: CGFloat, deltaX: CGFloat, deltaY: CGFloat)
+    func setInputMode(_ mode: WallpaperDesktopWindow.InputMode)
+    func refreshViewport()
+    /// 播放中调整帧率和渲染尺寸，不重新加载
+    func setQuality(_ quality: RenderQuality)
+}
+
+nonisolated struct RenderQuality: Equatable {
+    var fps: Int
+    /// 渲染尺寸的倍数，只有原生引擎支持
+    var scale = 1.0
+
+    /// 电池供电、低电量模式或过热时使用
+    var reduced: RenderQuality { RenderQuality(fps: min(fps, 15), scale: min(scale, 0.7)) }
 }
 
 extension WorkshopPlayerNSView: WorkshopRenderingView {}
 
 enum SceneEngine {
     static let enabledKey = "sceneEngine.enabled"
+    static let displayResolutionKey = "sceneEngine.displayResolution"
+    static let compressTexturesKey = "sceneEngine.compressTextures"
+
+    /// 对整个进程生效的引擎选项；正在播放的场景会在重新加载时采用
+    static func applyOptions(to library: SceneEngineLibrary) {
+        library.setSceneResolution(DesktopSettings.bool(displayResolutionKey, default: true) ? 1 : 0)
+        library.setTextureCompression(DesktopSettings.bool(compressTexturesKey, default: false))
+    }
 
     /// 这台 Mac 和这个安装包能用原生引擎
     static var isSupported: Bool { SceneEngineLibrary.shared != nil }
@@ -49,7 +72,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     var onStateChange: ((WorkshopPlayerNSView.State) -> Void)?
 
     private let item: WorkshopItem
-    private let fps: Int
+    private var quality: RenderQuality
     private let library: SceneEngineLibrary
     private let assets: URL
     private let project: URL
@@ -76,7 +99,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         self.pausesWhenHidden = pausesWhenHidden
         self.fallsBack = fallsBack
         self.item = item
-        self.fps = fps
+        self.quality = RenderQuality(fps: fps)
         self.library = library
         self.assets = assets
         self.project = project
@@ -91,7 +114,39 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    // MARK: - 鼠标
+
+    private var inputMode: WallpaperDesktopWindow.InputMode = .passive
+    private lazy var respondsToClicks = item.respondsToClicks
+
+    /// 直接接收鼠标时由这个视图处理，再交给当前的渲染器
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        inputMode != .passive && respondsToClicks && !isStopped ? self : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { forward(.down, event) }
+    override func mouseUp(with event: NSEvent) { forward(.up, event) }
+
+    private func forward(_ kind: DesktopPointerEvent.Kind, _ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        forwardPointer(kind, x: point.x, y: bounds.height - point.y)
+    }
+
+    func setInputMode(_ mode: WallpaperDesktopWindow.InputMode) {
+        inputMode = mode
+        fallback?.setInputMode(mode)
+    }
+
+    /// 移动由控制器的 pushPointer 统一推送（视差效果在窗口上方也要跟随），这里只处理按键
+    func forwardPointer(_ type: DesktopPointerEvent.Kind, x: CGFloat, y: CGFloat, deltaX: CGFloat = 0, deltaY: CGFloat = 0) {
+        if let fallback { return fallback.forwardPointer(type, x: x, y: y, deltaX: deltaX, deltaY: deltaY) }
+        guard let handle, type == .down || type == .up, bounds.width > 0, bounds.height > 0 else { return }
+        pushPointer(u: x / bounds.width, v: y / bounds.height)
+        _ = library.mouseButton(handle, 0, type == .down)
+    }
+
+    func refreshViewport() { fallback?.refreshViewport() }
 
     func whenReady(_ action: @escaping () -> Void) {
         if state == .loading { readyCallbacks.append(action) } else { action() }
@@ -148,6 +203,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     /// 返回 nil 表示已启动，否则为失败原因
     private func start(size: CGSize, scale: CGFloat) -> String? {
         guard let device = MTLCreateSystemDefaultDevice() else { return "Metal 不可用" }
+        SceneEngine.applyOptions(to: library)
         let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.roayc.wallhaven/SceneShaders/\(item.id)", isDirectory: true)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -172,7 +228,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
                                 UInt32(size.width), UInt32(size.height), 0, 0, scale) == 0,
               library.setBool(handle, library.audioResponse, UserDefaults.standard.bool(forKey: SystemAudioTap.enabledKey)) == 0,
               observe(handle),
-              library.applyConfig(handle, project.path, assets.path, cache.path, UInt32(fps), false,
+              library.applyConfig(handle, project.path, assets.path, cache.path, UInt32(quality.fps), false,
                                   Float(volume), volume == 0, false, WorkshopPropertyStore.overrides(for: item.id)) == 0,
               library.setBool(handle, library.mediaIntegration, false) == 0,
               library.setInt(handle, library.scalingMode, Self.fillScaling) == 0 else { return library.lastError }
@@ -241,6 +297,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         checkFailure()
         guard fallback == nil else { return }
         state = .ready
+        applyQuality()
         applyPlayback()
     }
 
@@ -255,7 +312,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         fallbackReason = reason
         releaseEngine()
         guard fallsBack else { state = .failed(reason); return }
-        let player = WorkshopPlayerNSView(item: item, fps: fps, pausesWhenHidden: pausesWhenHidden)
+        let player = WorkshopPlayerNSView(item: item, fps: quality.fps, pausesWhenHidden: pausesWhenHidden)
         fallback = player
         player.frame = bounds
         player.autoresizingMask = [.width, .height]
@@ -264,6 +321,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
             self.state = state
         }
         addSubview(player)
+        player.setInputMode(inputMode)
         player.setVolume(volume)
         wantsPlaying ? player.play() : player.pause()
     }
@@ -296,6 +354,19 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         _ = library.setPaused(handle, !playing)
         SystemAudioTap.shared.setNeeded(playing && usesAudio && UserDefaults.standard.bool(forKey: SystemAudioTap.enabledKey),
                                         by: self, library: library)
+    }
+
+    func setQuality(_ quality: RenderQuality) {
+        guard quality != self.quality else { return }
+        self.quality = quality
+        fallback?.setQuality(quality)
+        applyQuality()
+    }
+
+    private func applyQuality() {
+        guard let handle, state == .ready else { return }
+        _ = library.setTargetFPS(handle, UInt32(quality.fps))
+        _ = library.setRenderScale(handle, quality.scale)
     }
 
     func setVolume(_ volume: Double) {

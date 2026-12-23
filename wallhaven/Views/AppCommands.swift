@@ -131,7 +131,7 @@ struct WallhavenCommands: Commands {
             Button("停止动态壁纸") { liveController.stop() }
                 .disabled(!liveController.isActive)
             if liveController.canInteract {
-                Button(liveController.isInteracting ? "退出网页交互" : "进入网页壁纸交互") {
+                Button(liveController.isInteracting ? "退出壁纸交互" : "进入壁纸交互") {
                     if liveController.isInteracting { liveController.endInteraction() }
                     else { liveController.beginInteraction() }
                 }
@@ -239,7 +239,7 @@ struct StatusMenuContent: View {
         .disabled(!liveController.isActive && playlists.activePlaylist == nil)
         Menu("自动暂停") { AutoPauseMenuItems() }
         if liveController.canInteract {
-            Button(liveController.isInteracting ? "退出网页交互（Esc）" : "进入网页壁纸交互") {
+            Button(liveController.isInteracting ? "退出壁纸交互（Esc）" : "进入壁纸交互") {
                 if liveController.isInteracting { liveController.endInteraction() }
                 else { liveController.beginInteraction() }
             }

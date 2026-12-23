@@ -3,7 +3,7 @@
 //  wallhaven
 //
 //  「点击桌面空白处」交互：壁纸窗口留在桌面图标下面、鼠标照常交给 Finder，
-//  同时监听桌面上的点按、拖拽、滚轮和移动，落在空白处时转成网页壁纸里的指针事件。
+//  同时监听桌面上的点按、拖拽、滚轮和移动，落在空白处时转给网页壁纸和可点击的场景壁纸。
 //
 
 import AppKit
@@ -73,10 +73,10 @@ nonisolated enum DesktopHitTest {
 final class DesktopPointerForwarder {
     struct Target {
         let frame: CGRect
-        let player: WorkshopPlayerNSView
+        let player: any WorkshopRenderingView
     }
 
-    /// 当前可交互的网页壁纸（每块屏幕一个）
+    /// 当前可交互的壁纸（每块屏幕一个）
     var targets: () -> [Target] = { [] }
     /// 自己的桌面窗口（盖住图标时它们在图标层之上，不能算作遮挡）
     var ownWindowNumbers: () -> Set<Int> = { [] }
@@ -84,8 +84,8 @@ final class DesktopPointerForwarder {
     var iconsHidden: () -> Bool = { false }
 
     private var monitors: [Any] = []
-    private weak var pressed: WorkshopPlayerNSView?
-    private weak var hovered: WorkshopPlayerNSView?
+    private weak var pressed: (any WorkshopRenderingView)?
+    private weak var hovered: (any WorkshopRenderingView)?
     private var lastMove = Date.distantPast
     private var cachedHit: (time: Date, point: CGPoint, empty: Bool)?
     private var cachedWindows: (time: Date, windows: [DesktopHitTest.WindowEntry])?
@@ -112,7 +112,7 @@ final class DesktopPointerForwarder {
     func stop() {
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors.removeAll()
-        if let hovered { hovered.forwardPointer(.leave, x: 0, y: 0) }
+        if let hovered { hovered.forwardPointer(.leave, x: 0, y: 0, deltaX: 0, deltaY: 0) }
         hovered = nil
         pressed = nil
         cachedHit = nil
@@ -172,7 +172,7 @@ final class DesktopPointerForwarder {
     }
 
     private func leaveHovered() {
-        hovered?.forwardPointer(.leave, x: 0, y: 0)
+        hovered?.forwardPointer(.leave, x: 0, y: 0, deltaX: 0, deltaY: 0)
         hovered = nil
     }
 

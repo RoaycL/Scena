@@ -26,6 +26,7 @@ enum DesktopSettings {
     static let pauseOnBattery = "autoPause.battery"
     static let pauseWhenIdle = "autoPause.idle"
     static let idleMinutes = "autoPause.idleMinutes"
+    static let reduceQuality = "playback.reduceQuality"
 
     static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? value
@@ -44,11 +45,11 @@ enum DesktopSettings {
     }
 }
 
-/// 不进入交互模式、直接在桌面上操作网页壁纸的方式
+/// 不进入交互模式、直接在桌面上操作网页和可点击场景壁纸的方式
 nonisolated enum WebDesktopInputMode: String, CaseIterable, Identifiable {
     /// 只能通过「进入交互」按钮操作
     case off
-    /// 壁纸留在桌面图标下面，点桌面空白处时把鼠标操作转给网页（类似 Windows 的 Wallpaper Engine）
+    /// 壁纸留在桌面图标下面，点桌面空白处时把鼠标操作转给壁纸（类似 Windows 的 Wallpaper Engine）
     case forward
     /// 壁纸放到桌面图标之上，直接接收真实的鼠标事件（盖住桌面图标）
     case direct
@@ -147,6 +148,9 @@ final class AutoPauseMonitor {
     /// 被全屏窗口盖住的显示器（只暂停这些屏幕上的动态壁纸）
     private(set) var fullScreenDisplays: Set<String> = []
 
+    /// 应该降低帧率和渲染尺寸：设置已打开，且正在用电池、开了低电量模式或 Mac 过热
+    private(set) var reducesQuality = false
+
     private var observers: [NSObjectProtocol] = []
     private var timer: Timer?
 
@@ -190,10 +194,18 @@ final class AutoPauseMonitor {
             let minutes = max(1, UserDefaults.standard.object(forKey: DesktopSettings.idleMinutes) as? Int ?? 10)
             if Self.idleSeconds >= Double(minutes * 60) { next.insert(.idle) }
         }
-        guard next != reasons || covered != fullScreenDisplays else { return }
+        let info = ProcessInfo.processInfo
+        let reduces = DesktopSettings.bool(DesktopSettings.reduceQuality, default: false)
+            && Self.isStrained(battery: Self.isOnBattery, lowPower: info.isLowPowerModeEnabled, thermal: info.thermalState)
+        guard next != reasons || covered != fullScreenDisplays || reduces != reducesQuality else { return }
         reasons = next
+        reducesQuality = reduces
         fullScreenDisplays = covered
         onChange?()
+    }
+
+    nonisolated static func isStrained(battery: Bool, lowPower: Bool, thermal: ProcessInfo.ThermalState) -> Bool {
+        battery || lowPower || thermal == .serious || thermal == .critical
     }
 
     /// 前台 App 铺满整块屏幕的窗口（全屏视频、游戏、全屏模式）所在的显示器

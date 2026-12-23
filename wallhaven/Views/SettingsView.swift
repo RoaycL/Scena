@@ -467,6 +467,8 @@ private struct SceneEngineSection: View {
     @ObservedObject private var assets = SceneEngineAssets.shared
     @AppStorage(SceneEngine.enabledKey) private var enabled = true
     @AppStorage(SystemAudioTap.enabledKey) private var audioResponse = false
+    @AppStorage(SceneEngine.displayResolutionKey) private var displayResolution = true
+    @AppStorage(SceneEngine.compressTexturesKey) private var compressTextures = false
 
     var body: some View {
         Section {
@@ -475,6 +477,12 @@ private struct SceneEngineSection: View {
             Toggle("让壁纸随系统声音变化", isOn: $audioResponse)
                 .disabled(!enabled)
                 .onChange(of: audioResponse) { live.reloadSceneRenderer() }
+            Toggle("按屏幕大小渲染", isOn: $displayResolution)
+                .disabled(!enabled)
+                .onChange(of: displayResolution) { live.reloadSceneRenderer() }
+            Toggle("压缩贴图以节省内存", isOn: $compressTextures)
+                .disabled(!enabled)
+                .onChange(of: compressTextures) { live.reloadSceneRenderer() }
             LabeledContent("共享资源") {
                 switch assets.state {
                 case .ready:
@@ -503,7 +511,7 @@ private struct SceneEngineSection: View {
         } header: {
             Text("场景引擎")
         } footer: {
-            SettingsFootnote("需要 Wallpaper Engine 自带的着色器和材质。用扫码登录、已购买 Wallpaper Engine 的 Steam 账号下载，或选择已有的安装目录。未安装资源或引擎不支持的场景自动使用原来的渲染方式。随声音变化只对支持的场景生效，首次使用时系统会请求录制系统音频的权限；声音只用于实时分析，不会保存。")
+            SettingsFootnote("需要 Wallpaper Engine 自带的着色器和材质。用扫码登录、已购买 Wallpaper Engine 的 Steam 账号下载，或选择已有的安装目录。未安装资源或引擎不支持的场景自动使用原来的渲染方式。按屏幕大小渲染可以减少大尺寸场景的显卡占用；压缩贴图会略微损失画质，首次打开场景时要多花一些时间。随声音变化只对支持的场景生效，首次使用时系统会请求录制系统音频的权限；声音只用于实时分析，不会保存。")
         }
         .onAppear { assets.refresh() }
         .onChange(of: assets.state) { old, new in
@@ -578,7 +586,7 @@ private struct LiveDisplaySection: View {
     }
 }
 
-/// 网页壁纸：不进入交互模式，直接在桌面上点按、拖拽、滚动
+/// 网页和可点击的场景壁纸：不进入交互模式，直接在桌面上点按、拖拽、滚动
 private struct WebDesktopInputSection: View {
     @AppStorage(DesktopSettings.webDesktopInput) private var mode: WebDesktopInputMode = .off
     @State private var isTrusted = AXIsProcessTrusted()
@@ -611,7 +619,7 @@ private struct WebDesktopInputSection: View {
                 }
             }
         } header: {
-            Text("网页壁纸交互")
+            Text("壁纸交互")
         } footer: {
             SettingsFootnote(footnote)
         }
@@ -626,9 +634,9 @@ private struct WebDesktopInputSection: View {
         case .off:
             "只能通过壁纸的交互按钮或菜单栏进入交互，Esc 退出。"
         case .forward:
-            "和 Windows 上的 Wallpaper Engine 一样，桌面图标、右键菜单、拖放照常使用，点桌面空白处时把点按、拖拽、滚轮和指针移动转给网页壁纸。不授权辅助功能时点图标也会传给壁纸。转发的是模拟事件，少数需要真实点击的功能（如有声播放）不响应；需要键盘时仍要进入交互。"
+            "和 Windows 上的 Wallpaper Engine 一样，桌面图标、右键菜单、拖放照常使用，点桌面空白处时把鼠标操作转给网页壁纸和支持点击的场景壁纸。不授权辅助功能时点图标也会传给壁纸。转发的是模拟事件，少数需要真实点击的功能（如有声播放）不响应；需要键盘时仍要进入交互。"
         case .direct:
-            "网页壁纸放到桌面图标之上，直接接收真实的鼠标操作，兼容性最好，不会把 Scena 切到前台。桌面图标会被盖住，桌面右键菜单和拖放到桌面不可用；需要键盘时仍要进入交互。"
+            "网页壁纸和支持点击的场景壁纸放到桌面图标之上，直接接收真实的鼠标操作，兼容性最好，不会把 Scena 切到前台。桌面图标会被盖住，桌面右键菜单和拖放到桌面不可用；需要键盘时仍要进入交互。"
         }
     }
 
@@ -647,6 +655,7 @@ private struct AutoPauseSection: View {
     @AppStorage(DesktopSettings.pauseOnBattery) private var battery = false
     @AppStorage(DesktopSettings.pauseWhenIdle) private var idle = false
     @AppStorage(DesktopSettings.idleMinutes) private var idleMinutes = 10
+    @AppStorage(DesktopSettings.reduceQuality) private var reduceQuality = false
 
     var body: some View {
         Section {
@@ -661,15 +670,16 @@ private struct AutoPauseSection: View {
                 }
             }
             LabeledContent("锁屏、睡眠、显示器关闭") { Text("始终暂停").foregroundStyle(.secondary) }
+            Toggle("用电池、低电量模式或过热时降低帧率和画质", isOn: $reduceQuality)
             if !live.autoPauseReasons.isEmpty, live.isActive {
                 Label("当前已自动暂停：" + live.autoPauseReasons.map(\.label).sorted().joined(separator: "、"),
                       systemImage: "pause.circle")
                     .foregroundStyle(.orange)
             }
         } header: {
-            Text("自动暂停")
+            Text("自动暂停与省电")
         } footer: {
-            SettingsFootnote("条件解除后自动继续播放。手动暂停的优先级更高：手动暂停后不会被自动恢复。菜单栏图标的「自动暂停」菜单里也可以快速切换。")
+            SettingsFootnote("降低帧率和画质时继续播放：场景和网页壁纸最高 15 fps，场景的渲染尺寸降到 70%；视频壁纸不受影响。条件解除后自动继续播放。手动暂停的优先级更高：手动暂停后不会被自动恢复。菜单栏图标的「自动暂停」菜单里也可以快速切换。")
         }
     }
 }

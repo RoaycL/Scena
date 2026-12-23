@@ -123,4 +123,57 @@ struct DesktopInputTests {
         #expect((try await player.evaluateJavaScript("document.getElementById('list').scrollTop", in: frame)) as? Double == 120)
         #expect(player.runtimeErrors.isEmpty)
     }
+
+    /// 降帧后页面里的每个动画循环都要继续运行，恢复帧率后也不能卡住
+    @Test("Frame limit slows every animation loop of a page") func webFrameLimit() async throws {
+        let folder = testDefaults.makeDirectory()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"type":"web","file":"index.html","title":"loops"}"#.utf8).write(to: folder.appendingPathComponent("project.json"))
+        try Data("""
+        <!doctype html><html><body><script>
+        window.counts = [0, 0, 0]; window.cancelled = 0;
+        counts.forEach((_, i) => { const loop = () => { counts[i]++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); });
+        const never = () => { cancelAnimationFrame(requestAnimationFrame(() => cancelled++)); requestAnimationFrame(never); }; never();
+        window.started = true;
+        </script></body></html>
+        """.utf8).write(to: folder.appendingPathComponent("index.html"))
+        let item = try #require(WorkshopItem.load(from: folder, computeSize: false))
+        let player = WorkshopPlayerNSView(item: item, fps: 60,
+            storage: WorkshopWebStorage(scope: folder.path, defaults: testDefaults.make(), directory: testDefaults.makeDirectory()))
+        let window = WallpaperDesktopWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                                            styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0.02
+        window.contentView = player
+        window.orderFrontRegardless()
+        defer { player.stop(); window.orderOut(nil); window.contentView = nil; window.close() }
+        var loaded: WKFrameInfo?
+        for _ in 0..<200 where loaded == nil {
+            for frame in player.documentFrames where !frame.isMainFrame {
+                if (try? await player.evaluateJavaScript("window.started === true", in: frame)) as? Bool == true { loaded = frame }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let frame = try #require(loaded)
+        /// 2 秒内每个循环执行的次数（用页面自己的时钟换算成每秒）
+        func rates() async throws -> [Double] {
+            let read = "[performance.now(), ...window.counts]"
+            let a = try #require(try await player.evaluateJavaScript(read, in: frame) as? [Double])
+            try await Task.sleep(for: .seconds(2))
+            let b = try #require(try await player.evaluateJavaScript(read, in: frame) as? [Double])
+            return (1...3).map { (b[$0] - a[$0]) / (b[0] - a[0]) * 1000 }
+        }
+        for _ in 0..<2 {
+            player.setQuality(RenderQuality(fps: 15))
+            try await Task.sleep(for: .milliseconds(300))
+            let slow = try await rates()
+            #expect(slow.allSatisfy { $0 > 8 && $0 < 18 }, "\(slow)")
+            player.setQuality(RenderQuality(fps: 60))
+            try await Task.sleep(for: .milliseconds(300))
+            let fast = try await rates()
+            #expect(fast.allSatisfy { $0 > 25 }, "\(fast)")
+        }
+        #expect((try await player.evaluateJavaScript("window.cancelled", in: frame)) as? Int == 0)
+        #expect(player.runtimeErrors.isEmpty)
+    }
 }

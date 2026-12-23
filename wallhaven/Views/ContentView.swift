@@ -1545,7 +1545,7 @@ struct ContentView: View {
             if workshopItem.isDownloaded {
                 WorkshopPropertiesButton(item: workshopItem).id("properties-\(item.id)")
             }
-            if workshopItem.isDownloaded, workshopItem.type == .web {
+            if workshopItem.isDownloaded, workshopItem.isInteractive {
                 WebWallpaperInteractionButton(item: workshopItem)
             }
             if let folder = workshopItem.localFolder {
@@ -1616,8 +1616,8 @@ struct ContentView: View {
             Divider()
             Button("移到废纸篓", role: .destructive) { deleteLocal(local) }
         case .workshop(let workshopItem):
-            if workshopItem.isDownloaded, workshopItem.type == .web {
-                Button("进入网页壁纸交互") { liveController.beginInteraction(with: workshopItem) }
+            if workshopItem.isDownloaded, workshopItem.isInteractive {
+                Button("进入壁纸交互") { liveController.beginInteraction(with: workshopItem) }
             }
             if workshopItem.type.isPlayable {
                 Button(workshopItem.isDownloaded ? "设为壁纸" : "下载并应用") { workshop.apply(workshopItem) }

@@ -13,6 +13,8 @@ nonisolated enum SceneTextInspector {
         var hasText = false
         /// 文字由脚本每帧生成（时钟、日期、天气等），录成视频后会定格在录制时
         var hasLiveText = false
+        /// 有图层的脚本响应点按或拖拽（切换画面、播放语音等）
+        var respondsToClicks = false
     }
 
     private static let cache = NSCache<NSString, Box>()
@@ -41,6 +43,8 @@ nonisolated enum SceneTextInspector {
             info.hasText = true
             if let script = (text as? [String: Any])?["script"] as? String, !script.isEmpty { info.hasLiveText = true }
         }
+        let handlers = ["cursorClick", "cursorDown", "cursorUp"].map { Data("export function \($0)".utf8) }
+        info.respondsToClicks = handlers.contains { data.range(of: $0) != nil }
         return info
     }
 

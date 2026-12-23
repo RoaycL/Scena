@@ -210,7 +210,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
     }
 
     private let item: WorkshopItem
-    private let fps: Int
+    private var fps: Int
     private let webView: WKWebView
     private let webStorage: WorkshopWebStorage
     private(set) var documentFrames: [WKFrameInfo] = []
@@ -304,9 +304,39 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
         if allowsInteraction && mode == .interacting { window?.makeFirstResponder(webView) }
     }
 
+    func setQuality(_ quality: RenderQuality) {
+        guard quality.fps != fps else { return }
+        fps = quality.fps
+        applyFrameRate()
+    }
+
+    /// 网页壁纸由注入的脚本限帧，场景由渲染器限帧
+    private func applyFrameRate() {
+        if item.type == .web {
+            documentFrames.forEach(limitFrameRate)
+        } else if isPageLoaded {
+            call("__host.setFps(\(fps))")
+        }
+    }
+
+    private func limitFrameRate(_ frame: WKFrameInfo) {
+        webView.evaluateJavaScript("window.__scenaFrameLimit?.(\(fps))", in: frame, in: .page) { _ in }
+    }
+
+    private var pointerButtons = 0
+
     /// 把桌面上的鼠标操作转成网页里的指针事件。x、y 是视图内的坐标（左上角为原点）
     func forwardPointer(_ type: DesktopPointerEvent.Kind, x: CGFloat, y: CGFloat, deltaX: CGFloat = 0, deltaY: CGFloat = 0) {
-        guard isPageLoaded, !isStopped, item.type == .web else { return }
+        guard isPageLoaded, !isStopped else { return }
+        if item.type == .scene {
+            // 移动由 pushPointer 推送，这里只处理按键
+            guard type == .down || type == .up, bounds.width > 0, bounds.height > 0 else { return }
+            pointerButtons = type == .down ? 1 : 0
+            lastPointerPush = .distantPast
+            pushPointer(u: x / bounds.width, v: y / bounds.height)
+            return
+        }
+        guard item.type == .web else { return }
         let script = "window.__scenaPointer?.('\(type.rawValue)',\(Double(x)),\(Double(y)),\(Double(deltaX)),\(Double(deltaY)))"
         for frame in documentFrames {
             webView.evaluateJavaScript(script, in: frame, in: .page) { _ in }
@@ -400,7 +430,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
     func pushPointer(u: CGFloat, v: CGFloat) {
         guard isPageLoaded, Date().timeIntervalSince(lastPointerPush) > 1.0 / 30 else { return }
         lastPointerPush = Date()
-        call("__host.pointer(\(Double(u)),\(Double(v)))")
+        call("__host.pointer(\(Double(u)),\(Double(v)),\(pointerButtons))")
     }
 
     fileprivate func handle(message: [String: Any], frame: WKFrameInfo) {
@@ -412,6 +442,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
         case "webDocumentReady":
             if documentFrames.count < 16 { documentFrames.append(frame) }
             updateDocumentVisibility(frame, playing: lastPlaybackState ?? wantsPlaying)
+            if item.type == .web { limitFrameRate(frame) }
         case "webRuntimeError":
             if let error = message["message"] as? String {
                 runtimeErrors.append(String(error.prefix(500)))
@@ -421,10 +452,12 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
             isPageLoaded = true
             let base = WorkshopSchemeHandler.baseURL(for: item.id)
             let properties = WorkshopPropertyStore.overrides(for: item.id) ?? "null"
-            call("__host.load('\(base)', { fps: \(fps), volume: \(volume), properties: \(properties) })")
+            call("__host.load('\(base)', { fps: \(item.type == .web ? 60 : fps), volume: \(volume), properties: \(properties) })")
         case "ready":
             state = .ready
             call("__host.setVolume(\(volume))")
+            // 加载过程中帧率可能变过
+            applyFrameRate()
             lastPlaybackState = nil
             updatePlayback()
         case "error":

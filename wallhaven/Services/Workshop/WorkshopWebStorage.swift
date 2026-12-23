@@ -98,6 +98,43 @@ final class WorkshopWebStorage {
           }
           install('localStorage', seed, true);
           install('sessionStorage', {}, false);
+          // 网页壁纸限帧（必须在 WebWallGL 包装 requestAnimationFrame 之前安装，由它在外层处理暂停）。
+          // 到了一个时间点就把页面登记的回调全部执行一次：WebWallGL 自带的限帧让所有回调共用一个计时，
+          // 页面同时有几个动画循环时只有第一个能运行。时间点按间隔累加，帧率不是刷新率的约数时平均值也准确。
+          if (window !== window.top) {
+            const nativeRequest = window.requestAnimationFrame.bind(window), nativeCancel = window.cancelAnimationFrame.bind(window);
+            const firstID = 2 ** 30;
+            let interval = 0, next = 0, queue = new Map(), running = null, sequence = 0, scheduled = false;
+            const schedule = () => { if (!scheduled && queue.size) { scheduled = true; nativeRequest(tick); } };
+            const tick = time => {
+              scheduled = false;
+              if (time >= next - Math.min(interval * 0.15, 4)) {
+                next = time - next > interval ? time + interval : next + interval;
+                running = queue;
+                queue = new Map();
+                for (const callback of running.values()) {
+                  try { callback(time); } catch (error) { reportError(error); }
+                }
+                running = null;
+              }
+              schedule();
+            };
+            window.requestAnimationFrame = callback => {
+              if (!interval || typeof callback !== 'function') return nativeRequest(callback);
+              const id = firstID + (++sequence);
+              queue.set(id, callback);
+              schedule();
+              return id;
+            };
+            window.cancelAnimationFrame = id => {
+              if (id >= firstID) { queue.delete(id); running?.delete(id); } else nativeCancel(id);
+            };
+            // 60 及以上不限制
+            window.__scenaFrameLimit = fps => {
+              interval = fps > 0 && fps < 60 ? 1000 / fps : 0;
+              next = 0;
+            };
+          }
           // 桌面层 WebKit 可能把失焦误当隐藏；可见性统一由原生窗口暂停策略控制。
           let hostVisible = true;
           Object.defineProperty(document, 'hidden', {configurable:true, get:() => !hostVisible});

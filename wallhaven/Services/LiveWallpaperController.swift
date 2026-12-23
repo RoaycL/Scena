@@ -68,8 +68,14 @@ final class LiveWallpaperController: ObservableObject {
         guard [15, 30, 60].contains(fps), fps != frameRate else { return }
         frameRate = fps
         UserDefaults.standard.set(fps, forKey: "liveWallpaper.fps")
-        // 只有 WebGL 渲染的壁纸受帧率影响，重新创建播放器使其生效
-        if players.contains(where: { $0 is WorkshopRenderingView }) { rebuildWindows() }
+        applyQuality()
+    }
+
+    /// 按设置和电源状态调整正在播放的壁纸，不重新加载
+    private func applyQuality() {
+        let full = RenderQuality(fps: frameRate)
+        let quality = autoPause.reducesQuality ? full.reduced : full
+        for case let player as any WorkshopRenderingView in players { player.setQuality(quality) }
     }
 
     /// 场景引擎开关或共享资源变化后，用新的渲染器重新加载正在播放的场景
@@ -123,7 +129,7 @@ final class LiveWallpaperController: ObservableObject {
         pointerForwarder.targets = { [weak self] in
             guard let self else { return [] }
             return self.surfaces.active.compactMap { surface in
-                (surface.player as? WorkshopPlayerNSView).map { .init(frame: surface.window.frame, player: $0) }
+                (surface.player as? any WorkshopRenderingView).map { .init(frame: surface.window.frame, player: $0) }
             }
         }
         pointerForwarder.ownWindowNumbers = { [weak self] in
@@ -174,7 +180,7 @@ final class LiveWallpaperController: ObservableObject {
     func reloadIfShowing(_ item: WorkshopItem) {
         guard let current, current.kind == .workshop,
               current.url.standardizedFileURL == item.localFolder?.standardizedFileURL else { return }
-        canInteract = item.type == .web
+        canInteract = item.isInteractive
         if isInteracting && !canInteract { endInteraction() }
         rebuildWindows()
     }
@@ -202,7 +208,7 @@ final class LiveWallpaperController: ObservableObject {
         // 再次设置正在显示的壁纸（或播放列表轮到它）时接着播放，不从头重来
         let isShowing = current == content
         current = content
-        canInteract = content.kind == .workshop && WorkshopItem.load(from: content.url, computeSize: false)?.type == .web
+        canInteract = content.kind == .workshop && WorkshopItem.load(from: content.url, computeSize: false)?.isInteractive == true
         isPaused = false
         if let data = try? JSONEncoder().encode(content) {
             UserDefaults.standard.set(data, forKey: storageKey)
@@ -252,7 +258,7 @@ final class LiveWallpaperController: ObservableObject {
     func beginInteraction(with item: WorkshopItem? = nil) {
         do {
             if let item {
-                guard item.type == .web, let folder = item.localFolder else { return }
+                guard item.isInteractive, let folder = item.localFolder else { return }
                 if current?.kind != .workshop || currentURL?.standardizedFileURL != folder.standardizedFileURL {
                     try start(workshop: item)
                 }
@@ -282,7 +288,7 @@ final class LiveWallpaperController: ObservableObject {
                 interactionHUD.show(title: content.title, screen: screen) { [weak self] in self?.endInteraction() }
             }
             updatePlayback()
-        } catch { ToastCenter.shared.show("无法进入网页交互：\(error.localizedDescription)", style: .error) }
+        } catch { ToastCenter.shared.show("无法进入交互：\(error.localizedDescription)", style: .error) }
     }
 
     func endInteraction(restoreFocus: Bool = true) {
@@ -302,7 +308,7 @@ final class LiveWallpaperController: ObservableObject {
         updatePlayback()
     }
 
-    /// 当前壁纸在桌面上（不进入交互模式时）的操作方式；只有网页壁纸可以操作
+    /// 当前壁纸在桌面上（不进入交互模式时）的操作方式；只有网页和可点击的场景壁纸可以操作
     var desktopInputMode: WebDesktopInputMode {
         canInteract ? DesktopSettings.webDesktopInputMode : .off
     }
@@ -336,7 +342,7 @@ final class LiveWallpaperController: ObservableObject {
         for window in windows {
             (window as? WallpaperDesktopWindow)?.setInputMode(mode == .direct ? .desktop : .passive, desktopLevel: desktopWindowLevel)
         }
-        if mode == .forward && players.contains(where: { $0 is WorkshopPlayerNSView }) {
+        if mode == .forward && players.contains(where: { $0 is any WorkshopRenderingView }) {
             pointerForwarder.start()
         } else {
             pointerForwarder.stop()
@@ -373,9 +379,9 @@ final class LiveWallpaperController: ObservableObject {
     }
 
     /// 视频类工坊壁纸（以及烘焙成视频的场景 / 网页壁纸）优先用 AVFoundation 播放，更省电；
-    /// 网页壁纸开启了桌面交互时播放原网页，烘焙出的视频不能交互
+    /// 可交互的壁纸开启了桌面交互时播放原壁纸，烘焙出的视频不能交互
     private func videoPlaybackURL(for item: WorkshopItem, content: LiveContent) -> URL? {
-        let needsPage = item.type == .web && DesktopSettings.webDesktopInputMode != .off
+        let needsPage = item.isInteractive && DesktopSettings.webDesktopInputMode != .off
         guard sourcePlaybackOverride != content.url.standardizedFileURL, !needsPage else { return nil }
         return item.playbackVideoURL
     }
@@ -589,6 +595,7 @@ final class LiveWallpaperController: ObservableObject {
         // 全屏只暂停被盖住的那块屏幕，其他条件暂停所有屏幕
         let blocked = isSystemSuspended || (!isInteracting && !autoPauseReasons.subtracting([.fullScreen]).isEmpty)
         let covered = autoPause.fullScreenDisplays
+        applyQuality()
         for (window, player) in zip(windows, players) {
             let isCovered = !isInteracting && (window.screen.map { covered.contains($0.displayUUID) } ?? false)
             let shouldPlay = !isPaused && !blocked && !isCovered && !isOccluded(window)

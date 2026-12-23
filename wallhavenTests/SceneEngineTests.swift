@@ -121,6 +121,83 @@ final class SceneEngineTests: XCTestCase {
         XCTAssertGreaterThan(duration, 2)
     }
 
+    /// 桌面上的点按要能运行图层的点击脚本；点在图层外面没有反应
+    func testClickReachesSceneScript() async throws {
+        _ = try solidScene("0 0 1")
+        try write("models/box.json", #"{"material":"materials/box.json","width":100,"height":100}"#)
+        try write("materials/box.json", #"{"passes":[{"shader":"box","blending":"translucent","cullmode":"nocull","depthtest":"disabled","depthwrite":"disabled"}]}"#)
+        try write("shaders/box.vert", """
+        uniform mat4 g_ModelViewProjectionMatrix;
+        attribute vec3 a_Position;
+        void main() { gl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix); }
+        """)
+        try write("shaders/box.frag", "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }")
+        try write("scene.json", #"""
+        {"camera":{"center":"0 0 0","eye":"0 0 1","up":"0 1 0"},
+         "general":{"clearcolor":"0 0 1","clearenabled":true,"orthogonalprojection":{"width":640,"height":360},
+                    "ambientcolor":"0.3 0.3 0.3","skylightcolor":"0.3 0.3 0.3","cameraparallax":false},
+         "objects":[{"id":1,"name":"box","image":"models/box.json","origin":"560 300 0","scale":"1 1 1","angles":"0 0 0","size":"100 100",
+                     "visible":{"value":true,"script":"'use strict';\nexport function cursorClick(event) { thisLayer.origin = new Vec3(100, 100, 0); }"}}],
+         "version":1}
+        """#)
+        let item = try XCTUnwrap(WorkshopItem.load(from: folder))
+        XCTAssertTrue(item.isInteractive)
+        try await show(item) { player in
+            func isRed(_ x: Int, _ y: Int) async throws -> Bool {
+                let image = await player.snapshot()
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+                let color = try XCTUnwrap(bitmap.colorAt(x: x * bitmap.pixelsWide / 640, y: y * bitmap.pixelsHigh / 360))
+                return color.redComponent > 0.9
+            }
+            @MainActor func click(_ x: CGFloat, _ y: CGFloat) async throws {
+                player.forwardPointer(.down, x: x, y: y)
+                try await Task.sleep(for: .milliseconds(80))
+                player.forwardPointer(.up, x: x, y: y)
+                try await Task.sleep(for: .milliseconds(700))
+            }
+            try await Task.sleep(for: .seconds(2))
+            let before = try await isRed(560, 60)
+            XCTAssertTrue(before)
+            try await click(300, 180)
+            let missed = try await isRed(560, 60)
+            XCTAssertTrue(missed)
+            try await click(560, 60)
+            let moved = try await isRed(100, 260), left = try await isRed(560, 60)
+            XCTAssertTrue(moved)
+            XCTAssertFalse(left)
+
+            // 只有直接接收鼠标时才拦截点按
+            XCTAssertNil(player.hitTest(NSPoint(x: 10, y: 10)))
+            player.setInputMode(.desktop)
+            XCTAssertNotNil(player.hitTest(NSPoint(x: 10, y: 10)))
+        }
+    }
+
+    func testSceneWithoutClickScriptStaysPassive() async throws {
+        let item = try solidScene()
+        XCTAssertFalse(item.isInteractive)
+        try await show(item) { player in
+            player.setInputMode(.desktop)
+            XCTAssertNil(player.hitTest(NSPoint(x: 10, y: 10)))
+        }
+    }
+
+    func testReducedQualityKeepsPicture() async throws {
+        XCTAssertEqual(RenderQuality(fps: 60).reduced, RenderQuality(fps: 15, scale: 0.7))
+        XCTAssertFalse(AutoPauseMonitor.isStrained(battery: false, lowPower: false, thermal: .fair))
+        XCTAssertTrue(AutoPauseMonitor.isStrained(battery: true, lowPower: false, thermal: .nominal))
+        XCTAssertTrue(AutoPauseMonitor.isStrained(battery: false, lowPower: true, thermal: .nominal))
+        XCTAssertTrue(AutoPauseMonitor.isStrained(battery: false, lowPower: false, thermal: .serious))
+        try await show(try solidScene()) { player in
+            player.setQuality(RenderQuality(fps: 60).reduced)
+            try await Task.sleep(for: .milliseconds(500))
+            let image = await player.snapshot()
+            let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+            let corner = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide - 2, y: bitmap.pixelsHigh - 2))
+            XCTAssertGreaterThan(corner.redComponent, 0.9)
+        }
+    }
+
     /// 透明度带动画、脚本只在 init 里启动动画的图层（常见的「时钟淡入」）必须显示出来。
     /// 原版引擎不运行这种脚本，图层一直停在第一帧的全透明；修正见 scripts/scene-engine-patches。
     func testScriptStartedFadeBecomesVisible() async throws {

@@ -37,12 +37,20 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
     let applyConfig: @convention(c) (Handle, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
                                      UInt32, Bool, Float, Bool, Bool, UnsafePointer<CChar>?) -> Int32
     let setPaused: @convention(c) (Handle, Bool) -> Int32
+    let setTargetFPS: @convention(c) (Handle, UInt32) -> Int32
+    /// 渲染尺寸的倍数（0..1）；画面仍铺满原来的区域
+    let setRenderScale: @convention(c) (Handle, Double) -> Int32
+    /// 以下两项对整个进程生效
+    /// 1：按屏幕上实际显示的大小渲染；0：按作者的画布大小
+    let setSceneResolution: @convention(c) (Int32) -> Void
+    let setTextureCompression: @convention(c) (Bool) -> Void
     let setVolume: @convention(c) (Handle, Float) -> Int32
     let setMuted: @convention(c) (Handle, Bool) -> Int32
     let setInt: @convention(c) (Handle, UnsafePointer<CChar>, Int32) -> Int32
     let setBool: @convention(c) (Handle, UnsafePointer<CChar>, Bool) -> Int32
     let mouseInput: @convention(c) (Handle, Double, Double) -> Int32
     let mouseEnter: @convention(c) (Handle, Bool) -> Int32
+    let mouseButton: @convention(c) (Handle, Int32, Bool) -> Int32
     let onFirstFrame: @convention(c) (Handle, Signal?, UnsafeMutableRawPointer?, Signal?) -> Int32
     let onRenderFailure: @convention(c) (Handle, Signal?, UnsafeMutableRawPointer?, Signal?) -> Int32
     let onAudioRequirement: @convention(c) (Handle, Flag?, UnsafeMutableRawPointer?, Signal?) -> Int32
@@ -83,12 +91,17 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
                                                UInt32, Bool, Float, Bool, Bool, UnsafePointer<CChar>?) -> Int32
                 = symbol("owe_scene_wallpaper_apply_config"),
               let setPaused: @convention(c) (Handle, Bool) -> Int32 = symbol("owe_scene_wallpaper_set_paused"),
+              let setTargetFPS: @convention(c) (Handle, UInt32) -> Int32 = symbol("owe_scene_wallpaper_set_target_fps"),
+              let setRenderScale: @convention(c) (Handle, Double) -> Int32 = symbol("owe_scene_wallpaper_set_render_scale"),
+              let setSceneResolution: @convention(c) (Int32) -> Void = symbol("owe_set_scene_resolution"),
+              let setTextureCompression: @convention(c) (Bool) -> Void = symbol("owe_set_scene_texture_compression_enabled"),
               let setVolume: @convention(c) (Handle, Float) -> Int32 = symbol("owe_scene_wallpaper_set_audio_volume"),
               let setMuted: @convention(c) (Handle, Bool) -> Int32 = symbol("owe_scene_wallpaper_set_audio_muted"),
               let setInt: @convention(c) (Handle, UnsafePointer<CChar>, Int32) -> Int32 = symbol("owe_scene_wallpaper_set_property_int32"),
               let setBool: @convention(c) (Handle, UnsafePointer<CChar>, Bool) -> Int32 = symbol("owe_scene_wallpaper_set_property_bool"),
               let mouseInput: @convention(c) (Handle, Double, Double) -> Int32 = symbol("owe_scene_wallpaper_mouse_input"),
               let mouseEnter: @convention(c) (Handle, Bool) -> Int32 = symbol("owe_scene_wallpaper_mouse_enter"),
+              let mouseButton: @convention(c) (Handle, Int32, Bool) -> Int32 = symbol("owe_scene_wallpaper_mouse_button"),
               let onFirstFrame: @convention(c) (Handle, Signal?, UnsafeMutableRawPointer?, Signal?) -> Int32
                 = symbol("owe_scene_wallpaper_set_first_frame_callback"),
               let onRenderFailure: @convention(c) (Handle, Signal?, UnsafeMutableRawPointer?, Signal?) -> Int32
@@ -121,12 +134,17 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
         self.finishReconfigure = finishReconfigure
         self.applyConfig = applyConfig
         self.setPaused = setPaused
+        self.setTargetFPS = setTargetFPS
+        self.setRenderScale = setRenderScale
+        self.setSceneResolution = setSceneResolution
+        self.setTextureCompression = setTextureCompression
         self.setVolume = setVolume
         self.setMuted = setMuted
         self.setInt = setInt
         self.setBool = setBool
         self.mouseInput = mouseInput
         self.mouseEnter = mouseEnter
+        self.mouseButton = mouseButton
         self.onFirstFrame = onFirstFrame
         self.onRenderFailure = onRenderFailure
         self.onAudioRequirement = onAudioRequirement

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// 桌面壁纸窗口。用不激活 App 的面板：直接在桌面上点壁纸时不会把 Scena 切到前台、改变菜单栏。
-/// 只有显式进入网页交互时才允许成为键盘窗口。
+/// 只有显式进入交互时才允许成为键盘窗口。
 final class WallpaperDesktopWindow: NSPanel {
     enum InputMode: Equatable {
         /// 鼠标穿透到桌面图标
@@ -42,12 +42,12 @@ final class WallpaperDesktopWindow: NSPanel {
         ignoresMouseEvents = mode == .passive
         acceptsMouseMovedEvents = mode != .passive
         level = mode == .interacting ? .normal : desktopLevel
-        (contentView as? WorkshopPlayerNSView)?.setInputMode(mode)
+        (contentView as? any WorkshopRenderingView)?.setInputMode(mode)
         setFrame(targetFrame, display: true)
         contentView?.frame = NSRect(origin: .zero, size: targetFrame.size)
         contentView?.needsLayout = true
         contentView?.layoutSubtreeIfNeeded()
-        (contentView as? WorkshopPlayerNSView)?.refreshViewport()
+        (contentView as? any WorkshopRenderingView)?.refreshViewport()
         if mode != .interacting {
             makeFirstResponder(nil)
             if isKeyWindow { resignKey() }
@@ -93,7 +93,7 @@ private struct InteractionBar: View {
         HStack(spacing: 12) {
             Image(systemName: "hand.point.up.left.fill").foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 2) {
-                Text("网页壁纸交互中").font(.caption.weight(.semibold))
+                Text("壁纸交互中").font(.caption.weight(.semibold))
                 Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -105,7 +105,7 @@ private struct InteractionBar: View {
     }
 }
 
-/// 网页壁纸的交互按钮：点击展开菜单，进入 / 退出交互，或选择在桌面上直接操作的方式
+/// 网页和可点击场景壁纸的交互按钮：点击展开菜单，进入 / 退出交互，或选择在桌面上直接操作的方式
 struct WebWallpaperInteractionButton: View {
     @ObservedObject private var controller = LiveWallpaperController.shared
     @AppStorage(DesktopSettings.webDesktopInput) private var desktopMode: WebDesktopInputMode = .off
@@ -145,16 +145,16 @@ struct WebWallpaperInteractionButton: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help(help)
-        .accessibilityLabel("网页壁纸交互")
+        .accessibilityLabel("壁纸交互")
         .accessibilityValue(isInteracting ? "交互中" : desktopMode.shortTitle)
     }
 
     private var help: String {
         if isInteracting { return "交互中：点击、拖拽、滚轮和键盘都会交给壁纸，Esc 退出" }
         switch desktopMode {
-        case .off: return "网页壁纸交互"
-        case .forward: return "网页壁纸交互：点桌面空白处即可操作"
-        case .direct: return "网页壁纸交互：壁纸直接接收鼠标"
+        case .off: return "壁纸交互"
+        case .forward: return "壁纸交互：点桌面空白处即可操作"
+        case .direct: return "壁纸交互：壁纸直接接收鼠标"
         }
     }
 }
