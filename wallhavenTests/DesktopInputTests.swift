@@ -176,4 +176,45 @@ struct DesktopInputTests {
         #expect((try await player.evaluateJavaScript("window.cancelled", in: frame)) as? Int == 0)
         #expect(player.runtimeErrors.isEmpty)
     }
+
+    /// 同一张网页壁纸可能同时在两块屏幕或预览里播放：停掉一个（会结束它的内容进程）不能影响另一个
+    @Test("Stopping one web wallpaper leaves the other running") func stoppingOneWebWallpaper() async throws {
+        let folder = testDefaults.makeDirectory()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"type":"web","file":"index.html","title":"two"}"#.utf8).write(to: folder.appendingPathComponent("project.json"))
+        try Data("<!doctype html><html><body><script>window.count = 0; setInterval(() => count++, 20);</script></body></html>".utf8)
+            .write(to: folder.appendingPathComponent("index.html"))
+        let item = try #require(WorkshopItem.load(from: folder, computeSize: false))
+        func open() -> (WorkshopPlayerNSView, NSWindow) {
+            let player = WorkshopPlayerNSView(item: item,
+                storage: WorkshopWebStorage(scope: folder.path, defaults: testDefaults.make(), directory: testDefaults.makeDirectory()))
+            let window = WallpaperDesktopWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                                                styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0.02
+            window.contentView = player
+            window.orderFrontRegardless()
+            return (player, window)
+        }
+        let (first, firstWindow) = open(), (second, secondWindow) = open()
+        defer { for (p, w) in [(first, firstWindow), (second, secondWindow)] { p.stop(); w.orderOut(nil); w.contentView = nil; w.close() } }
+        func count(_ player: WorkshopPlayerNSView) async -> Int {
+            var best = 0
+            for frame in player.documentFrames where !frame.isMainFrame {
+                best = max(best, (try? await player.evaluateJavaScript("window.count", in: frame)) as? Int ?? 0)
+            }
+            return best
+        }
+        for _ in 0..<200 {
+            if await count(first) > 0, await count(second) > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        first.stop()
+        try await Task.sleep(for: .milliseconds(500))
+        let before = await count(second)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(before > 0)
+        #expect(await count(second) > before)
+        #expect(second.runtimeErrors.isEmpty)
+    }
 }

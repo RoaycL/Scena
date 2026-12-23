@@ -9,7 +9,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 信息面板里的「自定义」按钮；壁纸没有可调选项时不显示
+/// 信息面板里的「自定义」按钮；场景都能调色；其他壁纸没有可调选项时不显示
 struct WorkshopPropertiesButton: View {
     let item: WorkshopItem
     @State private var properties: [WorkshopProperty] = []
@@ -17,7 +17,7 @@ struct WorkshopPropertiesButton: View {
 
     var body: some View {
         Group {
-            if properties.contains(where: \.isEditable) {
+            if item.type == .scene || properties.contains(where: \.isEditable) {
                 CircleIconButton(systemImage: "slider.horizontal.3", help: "自定义壁纸") { isPresented = true }
                     .popover(isPresented: $isPresented, arrowEdge: .bottom) {
                         WorkshopPropertiesPanel(item: item, properties: properties)
@@ -31,18 +31,35 @@ struct WorkshopPropertiesButton: View {
     }
 }
 
-private struct WorkshopPropertiesPanel: View {
+struct WorkshopPropertiesPanel: View {
     let item: WorkshopItem
     let properties: [WorkshopProperty]
     @ObservedObject private var store = WorkshopPropertyStore.shared
+    @ObservedObject private var colors = WallpaperColorStore.shared
 
     var body: some View {
         let values = store.values(for: item.id)
+        let color = colors.color(for: item.id)
+        let rows = properties.count + (item.type == .scene ? 5 : 0)
         VStack(spacing: 0) {
             Form {
-                ForEach(properties) { property in
-                    WorkshopPropertyRow(property: property, value: values[property.id] ?? property.defaultValue) {
-                        store.set($0, for: property, of: item)
+                if item.type == .scene {
+                    Section("画面调色") {
+                        colorSlider("亮度", \.brightness, color)
+                        colorSlider("对比度", \.contrast, color)
+                        colorSlider("饱和度", \.saturation, color)
+                        colorSlider("色相", \.hue, color)
+                    }
+                }
+                if !properties.isEmpty {
+                    Section {
+                        ForEach(properties) { property in
+                            WorkshopPropertyRow(property: property, value: values[property.id] ?? property.defaultValue) {
+                                store.set($0, for: property, of: item)
+                            }
+                        }
+                    } header: {
+                        if item.type == .scene { Text("壁纸选项") }
                     }
                 }
             }
@@ -51,11 +68,33 @@ private struct WorkshopPropertiesPanel: View {
             HStack {
                 Text("修改后自动应用").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("恢复默认") { store.reset(item) }.disabled(values.isEmpty)
+                Button("恢复默认") {
+                    if !values.isEmpty { store.reset(item) }
+                    colors.set(.neutral, for: item)
+                }
+                .disabled(values.isEmpty && color == .neutral)
             }
             .padding(12)
         }
-        .frame(width: 400, height: min(520, 120 + CGFloat(properties.count) * 44))
+        .frame(width: 400, height: min(520, 120 + CGFloat(rows) * 44))
+    }
+
+    /// 界面上以 0 为不变，范围 -80 到 100
+    private func colorSlider(_ title: String, _ path: WritableKeyPath<WallpaperColor, Double>, _ color: WallpaperColor) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: Binding(get: { color[keyPath: path] }, set: { raw in
+                    var next = color
+                    // 靠近中间时吸附到不变
+                    next[keyPath: path] = abs(raw - 50) < 1.5 ? 50 : raw.rounded()
+                    colors.set(next, for: item)
+                }), in: WallpaperColor.range)
+                .frame(width: 140)
+                .accessibilityLabel(title)
+                Text(((color[keyPath: path] - 50) * 2).formatted(.number.precision(.fractionLength(0)).sign(strategy: .always(includingZero: false))))
+                    .monospacedDigit().foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
+            }
+        }
     }
 }
 

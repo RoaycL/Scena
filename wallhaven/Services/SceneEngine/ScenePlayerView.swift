@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import Combine
 import QuartzCore
 
 /// 实时渲染的工坊壁纸（WebGL 或原生引擎），区别于播放视频
@@ -56,6 +57,25 @@ enum SceneEngine {
     }
 }
 
+/// 和引擎的 owe_user_options 内存布局一致：字段顺序和类型不能改
+nonisolated struct SceneUserOptions {
+    var colorEnabled: Bool
+    var brightness, contrast, saturation, hue: Float
+    var lut: UnsafePointer<CChar>?
+    var lutStrength: Float = 100
+    var flipHorizontal = false
+    var mouseParallax = true
+    var playbackRate: Float = 100
+
+    init(_ color: WallpaperColor) {
+        colorEnabled = color != .neutral
+        brightness = Float(color.brightness)
+        contrast = Float(color.contrast)
+        saturation = Float(color.saturation)
+        hue = Float(color.hue)
+    }
+}
+
 final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     private(set) var state: WorkshopPlayerNSView.State = .loading {
         didSet {
@@ -79,6 +99,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     private var handle: SceneEngineLibrary.Handle?
     private var metalLayer: CAMetalLayer?
     private var fallback: WorkshopPlayerNSView?
+    private var colorObserver: AnyCancellable?
     private var readyCallbacks: [() -> Void] = []
     private var wantsPlaying = true
     private var volume = 0.0
@@ -106,6 +127,9 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
+        colorObserver = WallpaperColorStore.shared.changes.filter { $0.id == item.id }.sink { [weak self] change in
+            MainActor.assumeIsolated { _ = self?.applyColor(change.color) }
+        }
         if tracksMouse {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
         }
@@ -228,6 +252,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
                                 UInt32(size.width), UInt32(size.height), 0, 0, scale) == 0,
               library.setBool(handle, library.audioResponse, UserDefaults.standard.bool(forKey: SystemAudioTap.enabledKey)) == 0,
               observe(handle),
+              applyColor(WallpaperColorStore.color(for: item.id)),
               library.applyConfig(handle, project.path, assets.path, cache.path, UInt32(quality.fps), false,
                                   Float(volume), volume == 0, false, WorkshopPropertyStore.overrides(for: item.id)) == 0,
               library.setBool(handle, library.mediaIntegration, false) == 0,
@@ -369,6 +394,14 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
         _ = library.setRenderScale(handle, quality.scale)
     }
 
+    /// 滑块变化实时生效；从「不变」改成有变化（或反过来）时引擎会自己重新加载一次场景。
+    /// 换成网页渲染器后由它自己处理
+    private func applyColor(_ color: WallpaperColor) -> Bool {
+        guard let handle else { return true }
+        var options = SceneUserOptions(color)
+        return library.setUserOptions(handle, &options) == 0
+    }
+
     func setVolume(_ volume: Double) {
         self.volume = min(1, max(0, volume))
         fallback?.setVolume(self.volume)
@@ -394,6 +427,7 @@ final class ScenePlayerNSView: NSView, WorkshopRenderingView {
     func stop() {
         guard !isStopped else { return }
         isStopped = true
+        colorObserver = nil
         readyCallbacks.removeAll()
         visibility.stop()
         releaseEngine()

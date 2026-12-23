@@ -37,6 +37,8 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
     let applyConfig: @convention(c) (Handle, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>,
                                      UInt32, Bool, Float, Bool, Bool, UnsafePointer<CChar>?) -> Int32
     let setPaused: @convention(c) (Handle, Bool) -> Int32
+    /// 参数是 owe_user_options 的地址
+    let setUserOptions: @convention(c) (Handle, UnsafeRawPointer) -> Int32
     let setTargetFPS: @convention(c) (Handle, UInt32) -> Int32
     /// 渲染尺寸的倍数（0..1）；画面仍铺满原来的区域
     let setRenderScale: @convention(c) (Handle, Double) -> Int32
@@ -91,6 +93,7 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
                                                UInt32, Bool, Float, Bool, Bool, UnsafePointer<CChar>?) -> Int32
                 = symbol("owe_scene_wallpaper_apply_config"),
               let setPaused: @convention(c) (Handle, Bool) -> Int32 = symbol("owe_scene_wallpaper_set_paused"),
+              let setUserOptions: @convention(c) (Handle, UnsafeRawPointer) -> Int32 = symbol("owe_scene_wallpaper_set_user_options"),
               let setTargetFPS: @convention(c) (Handle, UInt32) -> Int32 = symbol("owe_scene_wallpaper_set_target_fps"),
               let setRenderScale: @convention(c) (Handle, Double) -> Int32 = symbol("owe_scene_wallpaper_set_render_scale"),
               let setSceneResolution: @convention(c) (Int32) -> Void = symbol("owe_set_scene_resolution"),
@@ -134,6 +137,7 @@ nonisolated final class SceneEngineLibrary: @unchecked Sendable {
         self.finishReconfigure = finishReconfigure
         self.applyConfig = applyConfig
         self.setPaused = setPaused
+        self.setUserOptions = setUserOptions
         self.setTargetFPS = setTargetFPS
         self.setRenderScale = setRenderScale
         self.setSceneResolution = setSceneResolution

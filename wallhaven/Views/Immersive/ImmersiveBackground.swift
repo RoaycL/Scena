@@ -314,7 +314,7 @@ struct AnimatedPreviewImage: NSViewRepresentable {
     var scalesToFill = false
 
     func makeNSView(context: Context) -> NSImageView {
-        let view = scalesToFill ? FillImageView() : NSImageView()
+        let view = scalesToFill ? FillImageView() : PreviewImageView()
         view.animates = true
         view.imageScaling = scalesToFill ? .scaleAxesIndependently : .scaleProportionallyUpOrDown
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -331,8 +331,18 @@ struct AnimatedPreviewImage: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    /// 窗口看不见时停止动画：NSImageView 自己不会停，会一直在主线程解码 GIF
+    class PreviewImageView: NSImageView {
+        private lazy var visibility = WindowVisibilityObserver { [weak self] in self?.animates = $0 }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            visibility.attach(to: window)
+        }
+    }
+
     /// 用 layer 的 resizeAspectFill 实现「裁切填满」，NSImageView 本身不支持
-    final class FillImageView: NSImageView {
+    final class FillImageView: PreviewImageView {
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             wantsLayer = true

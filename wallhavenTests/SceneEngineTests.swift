@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import XCTest
 @testable import wallhaven
 
@@ -269,6 +270,32 @@ final class SceneEngineTests: XCTestCase {
         store.set(.bool(true), for: toggle, of: item)
         store.set(.number(0), for: slider, of: item)
         XCTAssertNil(WorkshopPropertyStore.overrides(for: item.id, defaults: defaults), "都改回默认值后不再保存")
+    }
+
+    func testColorOptionsMatchEngineLayoutAndMarkVideoStale() throws {
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.size, 44)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.stride, 48)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.offset(of: \.brightness), 4)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.offset(of: \.lut), 24)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.offset(of: \.lutStrength), 32)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.offset(of: \.flipHorizontal), 36)
+        XCTAssertEqual(MemoryLayout<SceneUserOptions>.offset(of: \.playbackRate), 40)
+
+        let suite = "SceneEngineTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WallpaperColorStore(defaults: defaults)
+        let item = try solidScene()
+        XCTAssertNil(WallpaperAppearance.signature(for: item.id, defaults: defaults))
+        var received: [WallpaperColor] = []
+        let observer = store.changes.sink { received.append($0.color) }
+        defer { observer.cancel() }
+        store.set(WallpaperColor(brightness: 40), for: item)
+        XCTAssertEqual(store.color(for: item.id).brightness, 40)
+        XCTAssertNotNil(WallpaperAppearance.signature(for: item.id, defaults: defaults))
+        store.set(.neutral, for: item)
+        XCTAssertNil(WallpaperAppearance.signature(for: item.id, defaults: defaults), "恢复默认后和没调过一样")
+        XCTAssertEqual(received, [WallpaperColor(brightness: 40), .neutral])
     }
 
     func testAudioSamplesBecomeInterleavedStereo() {

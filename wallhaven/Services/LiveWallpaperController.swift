@@ -193,6 +193,14 @@ final class LiveWallpaperController: ObservableObject {
         setStaticPoster(for: current)
     }
 
+    /// 播放器已经实时换了颜色，这里更新封面；正在播放转成的视频（颜色已过期）时换回实时渲染
+    func colorChanged(_ item: WorkshopItem) {
+        guard let current, current.kind == .workshop,
+              current.url.standardizedFileURL == item.localFolder?.standardizedFileURL else { return }
+        if (players.contains { $0 is LoopingVideoNSView }) != (videoPlaybackURL(for: item, content: current) != nil) { rebuildWindows() }
+        setStaticPoster(for: current)
+    }
+
     func start(workshop item: WorkshopItem) throws {
         guard let folder = item.localFolder else { throw WallperError.wallpaper("壁纸尚未下载。") }
         guard item.type.isPlayable else { throw WallperError.wallpaper("「应用」类型的壁纸是 Windows 程序，无法在 macOS 上运行。") }
@@ -710,7 +718,7 @@ final class LiveWallpaperController: ObservableObject {
         let hash = SHA256.hash(data: Data(content.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         // 改过自定义选项的画面不同，封面也分开
         guard content.kind == .workshop, let id = WorkshopItem.load(from: content.url, computeSize: false)?.id,
-              let options = WorkshopPropertyStore.overrides(for: id) else {
+              let options = WallpaperAppearance.signature(for: id) else {
             return posterFolder.appendingPathComponent("poster-live-v1-\(hash).jpg")
         }
         let variant = SHA256.hash(data: Data(options.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()

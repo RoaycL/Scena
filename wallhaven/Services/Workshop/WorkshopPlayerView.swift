@@ -9,6 +9,7 @@
 //
 
 import AppKit
+import Combine
 import ImageIO
 import SwiftUI
 import WebKit
@@ -225,6 +226,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
     private var isStopped = false
     private(set) var allowsInteraction = false
     private let navigationGuard = WorkshopNavigationGuard()
+    private var colorObserver: AnyCancellable?
     private lazy var visibility = WindowVisibilityObserver { [weak self] visible in
         self?.isWindowVisible = visible
         self?.updatePlayback()
@@ -261,6 +263,12 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
         webView.navigationDelegate = navigationGuard
         webView.uiDelegate = navigationGuard
         navigationGuard.owner = self
+
+        if item.type == .scene {
+            colorObserver = WallpaperColorStore.shared.changes.filter { $0.id == item.id }.sink { [weak self] change in
+                MainActor.assumeIsolated { self?.applyColor(change.color) }
+            }
+        }
 
         if tracksMouse {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
@@ -321,6 +329,10 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
 
     private func limitFrameRate(_ frame: WKFrameInfo) {
         webView.evaluateJavaScript("window.__scenaFrameLimit?.(\(fps))", in: frame, in: .page) { _ in }
+    }
+
+    private func applyColor(_ color: WallpaperColor) {
+        if isPageLoaded { call("document.getElementById('wp').style.filter = '\(color.css)'") }
     }
 
     private var pointerButtons = 0
@@ -399,7 +411,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
            let comma = dataURL.firstIndex(of: ","),
            let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
            let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil).map({ item.type == .scene ? WallpaperColorStore.color(for: item.id).applied(to: $0) : $0 }) {
             return image
         }
         guard let image = try? await webView.takeSnapshot(configuration: nil) else { return nil }
@@ -422,8 +434,16 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
         readyCallbacks.removeAll()
         documentFrames.removeAll()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "host")
+        colorObserver = nil
         webView.stopLoading()
-        webView.loadHTMLString("", baseURL: nil)
+        // 视图释放后 WebKit 仍会留着内容进程和里面的贴图（实测一张 4K 场景约 1 GB），直接结束它。
+        // 没有公开接口；系统不提供这个方法时退回载入空白页
+        let terminate = NSSelectorFromString("_killWebContentProcessAndResetState")
+        if webView.responds(to: terminate) {
+            webView.perform(terminate)
+        } else {
+            webView.loadHTMLString("", baseURL: nil)
+        }
     }
 
     /// 归一化坐标（0..1，y 向下），30Hz 节流
@@ -450,6 +470,7 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
             }
         case "loaded":
             isPageLoaded = true
+            if item.type == .scene { applyColor(WallpaperColorStore.color(for: item.id)) }
             let base = WorkshopSchemeHandler.baseURL(for: item.id)
             let properties = WorkshopPropertyStore.overrides(for: item.id) ?? "null"
             call("__host.load('\(base)', { fps: \(item.type == .web ? 60 : fps), volume: \(volume), properties: \(properties) })")

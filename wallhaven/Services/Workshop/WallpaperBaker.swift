@@ -47,7 +47,7 @@ nonisolated enum BakedWallpapers {
               let data = try? Data(contentsOf: recordFile(for: item.id)),
               let record = try? JSONDecoder().decode(Record.self, from: data),
               let stamp = projectStamp(folder) else { return nil }
-        guard record.properties == WorkshopPropertyStore.overrides(for: item.id) else { return nil }
+        guard record.properties == WallpaperAppearance.signature(for: item.id) else { return nil }
         guard stamp.size == record.projectSize, abs(stamp.modified - record.projectModified) < 1 else { return nil }
         // 文字裁切修复之前录的场景视频把被裁的文字也录了进去
         if item.type == .scene, (record.renderer ?? 1) < 2, SceneTextInspector.info(for: folder).hasText { return nil }
@@ -188,11 +188,15 @@ final class WallpaperBaker: ObservableObject {
     private func run(_ item: WorkshopItem) async throws {
         guard let folder = item.localFolder, let stamp = BakedWallpapers.projectStamp(folder) else { throw BakeError.missing }
         phases[item.id] = .preparing
-        let properties = WorkshopPropertyStore.overrides(for: item.id)
+        let properties = WallpaperAppearance.signature(for: item.id)
         let raw = FileManager.default.temporaryDirectory.appendingPathComponent("scena-bake-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: raw) }
         // 优先录原生引擎；它画不了或取帧太慢时改用网页渲染器录
-        if try await !recordNative(item, to: raw) { try await record(item, to: raw) }
+        if try await !recordNative(item, to: raw) {
+            // 网页渲染器录的是画布，不含调色滤镜
+            guard item.type != .scene || WallpaperColorStore.color(for: item.id) == .neutral else { throw BakeError.color }
+            try await record(item, to: raw)
+        }
         try Task.checkCancellation()
         phases[item.id] = .processing
         let asset = AVURLAsset(url: raw)
@@ -453,7 +457,7 @@ final class WallpaperBaker: ObservableObject {
     }
 
     enum BakeError: LocalizedError {
-        case missing, render, unsupported, recording, timeout, export, interrupted
+        case missing, render, unsupported, recording, timeout, export, interrupted, color
 
         var errorDescription: String? {
             switch self {
@@ -464,6 +468,7 @@ final class WallpaperBaker: ObservableObject {
             case .timeout: "录制超时。"
             case .export: "视频编码失败。"
             case .interrupted: "录制时画面被遮挡。"
+            case .color: "这个场景要先恢复默认调色才能转为视频。"
             }
         }
     }
