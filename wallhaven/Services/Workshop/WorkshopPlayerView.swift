@@ -420,7 +420,8 @@ final class WorkshopPlayerNSView: NSView, LivePlaybackView {
         case "loaded":
             isPageLoaded = true
             let base = WorkshopSchemeHandler.baseURL(for: item.id)
-            call("__host.load('\(base)', { fps: \(fps), volume: \(volume) })")
+            let properties = WorkshopPropertyStore.overrides(for: item.id) ?? "null"
+            call("__host.load('\(base)', { fps: \(fps), volume: \(volume), properties: \(properties) })")
         case "ready":
             state = .ready
             call("__host.setVolume(\(volume))")
@@ -538,15 +539,26 @@ struct WorkshopPlayerView: NSViewRepresentable {
     let item: WorkshopItem
     var onStateChange: (WorkshopPlayerNSView.State) -> Void = { _ in }
 
-    func makeNSView(context: Context) -> WorkshopPlayerNSView {
+    final class Coordinator { var player: (any WorkshopRenderingView)? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        if let engine = SceneEngine.resources(for: item) {
+            let view = ScenePlayerNSView(item: item, fps: 60, library: engine.library, assets: engine.assets, project: engine.project,
+                                         tracksMouse: true, pausesWhenHidden: true)
+            view.onStateChange = onStateChange
+            context.coordinator.player = view
+            return view
+        }
         let view = WorkshopPlayerNSView(item: item, fps: 60, tracksMouse: true, pausesWhenHidden: true)
         view.onStateChange = onStateChange
+        context.coordinator.player = view
         return view
     }
 
-    func updateNSView(_ nsView: WorkshopPlayerNSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {}
 
-    static func dismantleNSView(_ nsView: WorkshopPlayerNSView, coordinator: ()) {
-        nsView.stop()
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.player?.stop()
     }
 }

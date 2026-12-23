@@ -104,11 +104,12 @@ internal static partial class Program
     }
 
     /// Depot key (requires owning Wallpaper Engine) and CDN servers that may serve this app.
-    private static async Task<(byte[] Key, List<Server> Servers)> PrepareDepot(SteamClient client, CancellationToken cancellation)
+    private static async Task<(byte[] Key, List<Server> Servers)> PrepareDepot(SteamClient client, CancellationToken cancellation,
+        uint depotId = WallpaperEngineAppId)
     {
         var apps = client.GetHandler<SteamApps>() ?? throw new ServiceFailure("protocol");
         var content = client.GetHandler<SteamContent>() ?? throw new ServiceFailure("protocol");
-        var depotKey = await apps.GetDepotDecryptionKey(WallpaperEngineAppId, WallpaperEngineAppId).ToTask().WaitAsync(cancellation);
+        var depotKey = await apps.GetDepotDecryptionKey(depotId, WallpaperEngineAppId).ToTask().WaitAsync(cancellation);
         if (depotKey.Result == EResult.AccessDenied || depotKey.Result == EResult.Blocked) throw new ServiceFailure("notOwned");
         if (depotKey.Result != EResult.OK) throw new ServiceFailure("connection");
         var servers = (await content.GetServersForSteamPipe().WaitAsync(cancellation))
@@ -121,14 +122,17 @@ internal static partial class Program
 
     private static async Task DownloadManifestItem(string requestId, string itemId, ulong manifestId, SteamClient client,
         Client cdn, byte[] depotKey, List<Server> servers, string staging, string installed, int concurrency,
-        CancellationToken cancellation)
+        CancellationToken cancellation, uint depotId = WallpaperEngineAppId, string? prefix = null)
     {
         var content = client.GetHandler<SteamContent>() ?? throw new ServiceFailure("protocol");
-        var requestCode = await content.GetManifestRequestCode(WallpaperEngineAppId, WallpaperEngineAppId, manifestId, "public")
+        var requestCode = await content.GetManifestRequestCode(depotId, WallpaperEngineAppId, manifestId, "public")
             .WaitAsync(cancellation);
         var manifest = await WithServers(servers, 0, server =>
-            cdn.DownloadManifestAsync(WallpaperEngineAppId, manifestId, requestCode, server, depotKey), cancellation);
-        var files = (manifest.Files ?? []).Where(file => !file.Flags.HasFlag(EDepotFileFlag.Directory)).ToList();
+            cdn.DownloadManifestAsync(depotId, manifestId, requestCode, server, depotKey), cancellation);
+        var entries = (manifest.Files ?? []).Where(file => prefix == null
+            || file.FileName.Replace('\\', '/').StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        var files = entries.Where(file => !file.Flags.HasFlag(EDepotFileFlag.Directory)).ToList();
+        if (files.Count == 0) throw new ServiceFailure("unavailable");
         var total = files.Sum(file => (long)file.TotalSize);
         long received = 0;
 
@@ -136,7 +140,7 @@ internal static partial class Program
         var expected = new HashSet<string>(files.Select(file => SafeChild(staging, file.FileName)), StringComparer.OrdinalIgnoreCase);
         foreach (var stale in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
             if (!expected.Contains(Path.GetFullPath(stale))) File.Delete(stale);
-        foreach (var directory in (manifest.Files ?? []).Where(file => file.Flags.HasFlag(EDepotFileFlag.Directory)))
+        foreach (var directory in entries.Where(file => file.Flags.HasFlag(EDepotFileFlag.Directory)))
             Directory.CreateDirectory(SafeChild(staging, directory.FileName));
 
         var handles = new List<SafeFileHandleRef>();
@@ -188,7 +192,7 @@ internal static partial class Program
                         var buffer = new byte[job.Chunk.UncompressedLength];
                         var start = Interlocked.Increment(ref index);
                         var written = await WithServers(servers, start, server =>
-                            cdn.DownloadDepotChunkAsync(WallpaperEngineAppId, job.Chunk, server, buffer, depotKey), token);
+                            cdn.DownloadDepotChunkAsync(depotId, job.Chunk, server, buffer, depotKey), token);
                         await RandomAccess.WriteAsync(job.File.Handle, buffer.AsMemory(0, written), (long)job.Chunk.Offset, token);
                         Interlocked.Add(ref received, written);
                     });

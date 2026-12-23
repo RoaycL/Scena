@@ -33,6 +33,7 @@
             fit: "cover",
             fps: opts.fps || 30,
             volume: opts.volume || 0,
+            properties: opts.properties || undefined,
             autoplay: true,
             scripts: true,
             onError: (e) => post("error", { message: errorText(e) }),

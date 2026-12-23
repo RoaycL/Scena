@@ -1,0 +1,40 @@
+diff --git a/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp b/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp
+index df578273e79b..0c159a545cb8 100644
+--- a/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp
++++ b/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp
+@@ -2443,6 +2443,19 @@ void SetLayerTint(const ParseContext& context, SceneMaterial& material, const wp
+     }
+ }
+ 
++/// Modified for Scena, 2026-12-23. A keyed alpha whose script exports no `update` stays with its
++/// timeline, but the script still has to run: its `init` or an event handler may start the clock
++/// (`thisObject.getAnimation().play()` on a timeline that starts paused, as clocks that fade in
++/// do). Without it the layer holds the first key, which for a fade is an alpha of zero.
++void AttachAlphaTimelineScript(SceneRuntimeContext& runtime, const std::string& key,
++                               const nlohmann::json& setting,
++                               std::shared_ptr<ScalarAnimationPlayback> playback) {
++    if (! HasPropertyScript(setting)) return;
++    runtime.RegisterDynamicValueListener(
++        ResolveVectorSetting(runtime, setting, 1, key, std::move(playback)),
++        [](const DynamicValue&) {}, false);
++}
++
+ /// Hands a layer's alpha to the runtime on every material it owns (R40, R90): a
+ /// property, a script that exports `update` or a timeline owns it; with none of
+ /// them a script may write it.
+@@ -2462,6 +2475,7 @@ void RegisterAlphaSetting(ParseContext& context, const std::string& key,
+     if (auto animation = ResolveScalarAnimation(setting); animation.has_value()) {
+         const auto playback = runtime->RegisterScalarAnimation(key, std::move(*animation));
+         for (const auto& material : materials) runtime->RegisterMaterialAlphaAnimation(material, playback);
++        AttachAlphaTimelineScript(*runtime, key, setting, playback);
+         return;
+     }
+     runtime->RegisterNodeAlpha(key, materials, authored);
+@@ -5639,6 +5653,7 @@ bool LoadTextEntry(ParseContext& context, std::size_t at, const nlohmann::json&
+     } else if (auto animation = ResolveScalarAnimation(alpha_setting); runtime != nullptr && animation) {
+         const auto playback = runtime->RegisterScalarAnimation(plan.key, std::move(*animation));
+         for (const auto& material : all_materials) runtime->RegisterMaterialAlphaAnimation(material, playback);
++        AttachAlphaTimelineScript(*runtime, plan.key, alpha_setting, playback);
+         runtime->SetTextBackgroundAlphaBinding(plan.key,
+             [runtime, playback](const std::shared_ptr<SceneMaterial>& material, bool enabled) {
+                 if (enabled) runtime->RegisterMaterialAlphaAnimation(material, playback);

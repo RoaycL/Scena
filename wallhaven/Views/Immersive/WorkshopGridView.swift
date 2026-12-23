@@ -454,6 +454,9 @@ private struct WorkshopDetailPanel: View {
                 if BakedWallpapers.canBake(item) {
                     BakeVideoButton(item: item).id("bake-\(item.id)")
                 }
+                if item.isDownloaded {
+                    WorkshopPropertiesButton(item: item).id("properties-\(item.id)")
+                }
                 if let folder = item.localFolder {
                     CircleIconButton(systemImage: "folder", help: "在 Finder 中显示") {
                         NSWorkspace.shared.activateFileViewerSelecting([folder])

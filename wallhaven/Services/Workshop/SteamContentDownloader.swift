@@ -68,14 +68,33 @@ final class SteamContentDownloader {
     /// 条目级失败记在结果里；登录失效、账号没有 Wallpaper Engine 等整体失败直接抛出
     func download(ids: [String], credential: SteamCredential, loginID: UInt32, contentRoot: URL, stagingRoot: URL,
                   concurrency: Int = 8, onEvent: @escaping @MainActor (Event) -> Void) async throws -> BatchResult {
-        guard let executable, isAvailable else { throw SteamContentError.componentMissing }
+        guard isAvailable else { throw SteamContentError.componentMissing }
         guard process == nil else { throw SteamContentError.connection }
         let ids = ids.filter { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
         guard !ids.isEmpty else { return BatchResult() }
+        return try await run(method: "download", ids: ids, credential: credential, loginID: loginID, contentRoot: contentRoot,
+                             stagingRoot: stagingRoot, concurrency: concurrency, onEvent: onEvent)
+    }
+
+    /// 下载场景壁纸共用的着色器和材质（Wallpaper Engine 的 assets 目录）
+    func downloadSceneAssets(credential: SteamCredential, loginID: UInt32, contentRoot: URL, stagingRoot: URL,
+                             onProgress: @escaping @MainActor (Int64, Int64) -> Void) async throws {
+        guard isAvailable else { throw SteamContentError.componentMissing }
+        guard process == nil else { throw SteamContentError.connection }
+        let result = try await run(method: "sceneAssets", ids: ["scene-assets"], credential: credential, loginID: loginID,
+                                   contentRoot: contentRoot, stagingRoot: stagingRoot, concurrency: 8) { event in
+            if case .progress(_, let received, let total) = event { onProgress(received, total) }
+        }
+        guard result.downloaded["scene-assets"] != nil else { throw SteamContentError.connection }
+    }
+
+    private func run(method: String, ids: [String], credential: SteamCredential, loginID: UInt32, contentRoot: URL, stagingRoot: URL,
+                     concurrency: Int, onEvent: @escaping @MainActor (Event) -> Void) async throws -> BatchResult {
+        guard let executable else { throw SteamContentError.componentMissing }
         try FileManager.default.createDirectory(at: contentRoot, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
 
-        let request = Request(id: UUID().uuidString, loginId: loginID, accountName: credential.accountName,
+        let request = Request(id: UUID().uuidString, method: method, loginId: loginID, accountName: credential.accountName,
                               refreshToken: credential.refreshToken, ids: ids, contentRoot: contentRoot.path,
                               stagingRoot: stagingRoot.path, concurrency: concurrency)
         let process = Process()
@@ -146,6 +165,7 @@ final class SteamContentDownloader {
             if Task.isCancelled { throw CancellationError() }
             failure = failure ?? .connection
         }
+        if Task.isCancelled, method == "sceneAssets" { throw CancellationError() }
         if let failure, result.downloaded.isEmpty, result.failed.isEmpty { throw failure }
         if !finished {
             let message = (failure ?? .connection).localizedDescription
@@ -174,7 +194,7 @@ final class SteamContentDownloader {
     private nonisolated struct Request: Encodable, Sendable {
         let v = 1
         let id: String
-        let method = "download"
+        let method: String
         let loginId: UInt32
         let accountName: String
         let refreshToken: String

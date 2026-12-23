@@ -1542,6 +1542,9 @@ struct ContentView: View {
             if BakedWallpapers.canBake(workshopItem) {
                 BakeVideoButton(item: workshopItem).id("bake-\(item.id)")
             }
+            if workshopItem.isDownloaded {
+                WorkshopPropertiesButton(item: workshopItem).id("properties-\(item.id)")
+            }
             if workshopItem.isDownloaded, workshopItem.type == .web {
                 WebWallpaperInteractionButton(item: workshopItem)
             }

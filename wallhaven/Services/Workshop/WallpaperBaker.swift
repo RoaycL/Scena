@@ -23,6 +23,8 @@ nonisolated enum BakedWallpapers {
         let createdAt: Date
         /// 录制时的渲染器修订号；旧记录没有这一项
         var renderer: Int?
+        /// 录制时的自定义选项；没有改过时为 nil
+        var properties: String?
     }
 
     /// 渲染器的修订号。修复会影响画面的渲染问题后加一，受影响的旧视频作废
@@ -45,6 +47,7 @@ nonisolated enum BakedWallpapers {
               let data = try? Data(contentsOf: recordFile(for: item.id)),
               let record = try? JSONDecoder().decode(Record.self, from: data),
               let stamp = projectStamp(folder) else { return nil }
+        guard record.properties == WorkshopPropertyStore.overrides(for: item.id) else { return nil }
         guard stamp.size == record.projectSize, abs(stamp.modified - record.projectModified) < 1 else { return nil }
         // 文字裁切修复之前录的场景视频把被裁的文字也录了进去
         if item.type == .scene, (record.renderer ?? 1) < 2, SceneTextInspector.info(for: folder).hasText { return nil }
@@ -185,9 +188,11 @@ final class WallpaperBaker: ObservableObject {
     private func run(_ item: WorkshopItem) async throws {
         guard let folder = item.localFolder, let stamp = BakedWallpapers.projectStamp(folder) else { throw BakeError.missing }
         phases[item.id] = .preparing
+        let properties = WorkshopPropertyStore.overrides(for: item.id)
         let raw = FileManager.default.temporaryDirectory.appendingPathComponent("scena-bake-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: raw) }
-        try await record(item, to: raw)
+        // 优先录原生引擎；它画不了或取帧太慢时改用网页渲染器录
+        if try await !recordNative(item, to: raw) { try await record(item, to: raw) }
         try Task.checkCancellation()
         phases[item.id] = .processing
         let asset = AVURLAsset(url: raw)
@@ -203,13 +208,13 @@ final class WallpaperBaker: ObservableObject {
         }
         let record = BakedWallpapers.Record(projectSize: stamp.size, projectModified: stamp.modified,
                                             loopDuration: loop.duration.seconds, createdAt: Date(),
-                                            renderer: BakedWallpapers.rendererRevision)
+                                            renderer: BakedWallpapers.rendererRevision, properties: properties)
         try JSONEncoder().encode(record).write(to: BakedWallpapers.recordFile(for: item.id), options: .atomic)
     }
 
     /// 在看不见的窗口里渲染并录制。被完全遮挡或移出屏幕的窗口 WebKit 会停止渲染（录出来是静止画面），
     /// 所以窗口放在最上层、几乎完全透明，并且只有 1 个点留在屏幕边缘：系统认为它可见，用户看不到
-    private func record(_ item: WorkshopItem, to file: URL) async throws {
+    private func recordingWindow(for player: NSView) throws -> NSWindow {
         guard let screen = NSScreen.main else { throw BakeError.missing }
         // 录制分辨率跟随最清晰的屏幕，不超过 3840×2160（H.264 最大 4096 宽）
         let scale = screen.backingScaleFactor
@@ -227,11 +232,69 @@ final class WallpaperBaker: ObservableObject {
         window.hasShadow = false
         window.animationBehavior = .none
         window.alphaValue = 0.01
-        let player = WorkshopPlayerNSView(item: item, fps: 30)
         player.frame = CGRect(origin: .zero, size: size)
         window.contentView = player
         window.setFrameOrigin(origin)
         window.orderFrontRegardless()
+        return window
+    }
+
+    /// 录制原生引擎的画面；引擎不可用、画不了或帧率太低时返回 false
+    private func recordNative(_ item: WorkshopItem, to file: URL) async throws -> Bool {
+        guard let engine = SceneEngine.resources(for: item) else { return false }
+        let player = ScenePlayerNSView(item: item, fps: 60, library: engine.library, assets: engine.assets,
+                                       project: engine.project, fallsBack: false)
+        let window = try recordingWindow(for: player)
+        defer {
+            player.stop()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
+        player.layoutSubtreeIfNeeded()
+        let deadline = Date().addingTimeInterval(100)
+        while player.state == .loading {
+            guard Date() < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard player.state == .ready else { return false }
+        try await Task.sleep(for: .seconds(warmUpSeconds))
+
+        let recorder = try SceneRecorder(output: file)
+        let (frames, continuation) = AsyncStream.makeStream(of: (SceneFrame, CFTimeInterval).self, bufferingPolicy: .bufferingNewest(3))
+        player.startCapture(rate: 30) { continuation.yield(($0, $1)) }
+        // 到时间就结束，引擎停止出帧时也不会一直等
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(recordSeconds))
+            continuation.finish()
+        }
+        defer { timer.cancel(); player.stopCapture() }
+        phases[item.id] = .recording(0)
+        var start: CFTimeInterval?
+        do {
+            for await (frame, time) in frames {
+                guard window.occlusionState.contains(.visible) else { throw BakeError.interrupted }
+                let origin = start ?? time
+                start = origin
+                _ = try await recorder.append(frame, at: time - origin)
+                phases[item.id] = .recording(min(1, (time - origin) / recordSeconds))
+            }
+            try Task.checkCancellation()
+        } catch {
+            recorder.cancel()
+            throw error
+        }
+        guard Double(recorder.frameCount) >= recordSeconds * 15 else {
+            recorder.cancel()
+            return false
+        }
+        try await recorder.finish()
+        return true
+    }
+
+    private func record(_ item: WorkshopItem, to file: URL) async throws {
+        let player = WorkshopPlayerNSView(item: item, fps: 30)
+        let window = try recordingWindow(for: player)
         defer {
             player.stop()
             window.orderOut(nil)

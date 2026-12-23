@@ -39,7 +39,7 @@ internal static partial class Program
                 Emit(new { v = 1, id = request.Id, type = "pong" });
                 return 0;
             }
-            if (request.Method is not ("qr" or "restore" or "download")) throw new ServiceFailure("protocol");
+            if (request.Method is not ("qr" or "restore" or "download" or "sceneAssets")) throw new ServiceFailure("protocol");
             if (request.LoginId == 0) throw new ServiceFailure("protocol");
             // Downloads end on completion, cancellation, or parent EOF; large items can take hours.
             var limit = request.Method switch { "qr" => TimeSpan.FromSeconds(240), "restore" => TimeSpan.FromSeconds(50), _ => TimeSpan.FromHours(12) };
@@ -49,6 +49,7 @@ internal static partial class Program
             // parent monitor off the authentication continuation.
             _ = Task.Run(() => WatchParent(lifetime));
             if (request.Method == "download") await Download(request, lifetime.Token);
+            else if (request.Method == "sceneAssets") await DownloadSceneAssets(request, lifetime.Token);
             else await Authenticate(request, lifetime.Token);
             return 0;
         }

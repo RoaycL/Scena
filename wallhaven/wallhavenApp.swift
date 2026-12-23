@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PlaylistManager.shared.flushPendingSave()
         SteamCMDDownloader.shared.terminateAll()
         SteamContentDownloader.shared.cancelAll()
+        SceneEngineAssets.shared.cancel()
         UpdateManager.shared.cancelDownload()
     }
 

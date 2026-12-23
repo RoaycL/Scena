@@ -69,7 +69,12 @@ final class LiveWallpaperController: ObservableObject {
         frameRate = fps
         UserDefaults.standard.set(fps, forKey: "liveWallpaper.fps")
         // 只有 WebGL 渲染的壁纸受帧率影响，重新创建播放器使其生效
-        if players.contains(where: { $0 is WorkshopPlayerNSView }) { rebuildWindows() }
+        if players.contains(where: { $0 is WorkshopRenderingView }) { rebuildWindows() }
+    }
+
+    /// 场景引擎开关或共享资源变化后，用新的渲染器重新加载正在播放的场景
+    func reloadSceneRenderer() {
+        if players.contains(where: { $0 is WorkshopRenderingView }) { rebuildWindows() }
     }
 
     var isActive: Bool { current != nil }
@@ -172,6 +177,14 @@ final class LiveWallpaperController: ObservableObject {
         canInteract = item.type == .web
         if isInteracting && !canInteract { endInteraction() }
         rebuildWindows()
+    }
+
+    /// 用户改了壁纸的自定义选项：重新加载，并按新的画面更新封面
+    func propertiesChanged(_ item: WorkshopItem) {
+        guard let current, current.kind == .workshop,
+              current.url.standardizedFileURL == item.localFolder?.standardizedFileURL else { return }
+        reloadIfShowing(item)
+        setStaticPoster(for: current)
     }
 
     func start(workshop item: WorkshopItem) throws {
@@ -342,6 +355,13 @@ final class LiveWallpaperController: ObservableObject {
             if let videoURL = videoPlaybackURL(for: item, content: content) {
                 return LoopingVideoNSView(url: videoURL, includeAudio: playsSound)
             }
+            if let engine = SceneEngine.resources(for: item) {
+                let player = ScenePlayerNSView(item: item, fps: frameRate, library: engine.library, assets: engine.assets, project: engine.project)
+                player.onStateChange = { state in
+                    if case .failed(let message) = state { ToastCenter.shared.show("动态壁纸渲染失败：\(message)", style: .error) }
+                }
+                return player
+            }
             let player = WorkshopPlayerNSView(item: item, fps: frameRate)
             player.onStateChange = { state in
                 if case .failed(let message) = state {
@@ -381,7 +401,7 @@ final class LiveWallpaperController: ObservableObject {
             wantsPage = videoPlaybackURL(for: item, content: content) == nil
         }
         guard surfaces.active.allSatisfy({ surface in
-            let page = surface.player as? WorkshopPlayerNSView
+            let page = surface.player as? any WorkshopRenderingView
             // 渲染失败的网页要重建才能重试
             if case .failed = page?.state { return false }
             return (page != nil) == wantsPage
@@ -478,7 +498,7 @@ final class LiveWallpaperController: ObservableObject {
             finish()
         }
 
-        if players.contains(where: { $0 is WorkshopPlayerNSView }) {
+        if players.contains(where: { $0 is WorkshopRenderingView }) {
             installMouseTracking()
         }
         configureInteractionWindows()
@@ -599,7 +619,7 @@ final class LiveWallpaperController: ObservableObject {
         guard !isInteracting else { return }
         let location = NSEvent.mouseLocation
         for (window, player) in zip(windows, players) {
-            guard let player = player as? WorkshopPlayerNSView, window.frame.contains(location) else { continue }
+            guard let player = player as? any WorkshopRenderingView, window.frame.contains(location) else { continue }
             let frame = window.frame
             player.pushPointer(
                 u: (location.x - frame.minX) / frame.width,
@@ -681,7 +701,13 @@ final class LiveWallpaperController: ObservableObject {
 
     nonisolated private static func livePosterURL(for content: LiveContent) -> URL {
         let hash = SHA256.hash(data: Data(content.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        return posterFolder.appendingPathComponent("poster-live-v1-\(hash).jpg")
+        // 改过自定义选项的画面不同，封面也分开
+        guard content.kind == .workshop, let id = WorkshopItem.load(from: content.url, computeSize: false)?.id,
+              let options = WorkshopPropertyStore.overrides(for: id) else {
+            return posterFolder.appendingPathComponent("poster-live-v1-\(hash).jpg")
+        }
+        let variant = SHA256.hash(data: Data(options.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return posterFolder.appendingPathComponent("poster-live-v1-\(hash)-\(variant).jpg")
     }
 
     private func captureLivePoster(for content: LiveContent) {
@@ -698,6 +724,12 @@ final class LiveWallpaperController: ObservableObject {
                     guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.92]),
                           (try? data.write(to: url, options: .atomic)) != nil else { return }
                     self.applyPoster(url)
+                    // 同一张壁纸只留当前选项的封面
+                    let family = url.deletingPathExtension().lastPathComponent.split(separator: "-").prefix(4).joined(separator: "-")
+                    for name in (try? FileManager.default.contentsOfDirectory(atPath: Self.posterFolder.path)) ?? []
+                    where name.hasPrefix(family) && name != url.lastPathComponent {
+                        try? FileManager.default.removeItem(at: Self.posterFolder.appendingPathComponent(name))
+                    }
                 }
             }
         }

@@ -157,7 +157,8 @@ Scena/
 ### 工坊播放支持
 
 - **视频：** 使用系统原生播放器，支持本地导入视频及工坊中的可识别视频文件。
-- **场景与网页：** 通过 [webwallgl](https://github.com/oneincase/webwallgl) 在 WebKit 中渲染。
+- **场景：** Apple 芯片、macOS 15 以上可用原生 Metal 引擎播放，需要先在「设置 → 场景引擎」里用已购买 Wallpaper Engine 的 Steam 账号下载共享资源，或选择已有的安装目录。其他情况通过 [webwallgl](https://github.com/oneincase/webwallgl) 在 WebKit 中渲染。
+- **网页：** 通过 webwallgl 在 WebKit 中渲染。
 - **兼容性边界：** 复杂场景、特定效果或依赖 Windows 功能的内容可能无法完整呈现；Windows「应用」类型壁纸不支持播放。
 
 遇到无法播放的内容，请在 [Issues](https://github.com/RoaycL/Scena/issues) 中提供工坊链接、macOS 版本和问题表现。
@@ -170,10 +171,15 @@ Scena/
 
 当前源码还需要 Python 3 和 .NET SDK（`helpers/ScenaSteamService/global.json` 固定为 10.0.402，允许同一功能带的更新补丁）。先生成两种架构的认证组件及 Xcode 文件清单，再构建应用。普通用户安装打包后的 `.app` 无需安装 .NET 或 Python。
 
+原生场景引擎由 `scripts/build-scene-engine.sh` 从固定版本的源码编译（需要 Apple 芯片、CMake 和 rustup，中间文件约 3 GB，可用 `SCENA_ENGINE_WORK` 指定位置）。我们对引擎的修改在 `scripts/scene-engine-patches/`。
+
 ```bash
 # 首次构建，或认证组件源码/依赖变更后执行
 bash scripts/build-steam-service.sh
 # dotnet 不在 PATH 时：SCENA_DOTNET=/路径/dotnet bash scripts/build-steam-service.sh
+
+# 首次构建，或引擎版本/补丁变更后执行
+bash scripts/build-scene-engine.sh
 
 # 开发构建
 xcodebuild -project wallhaven.xcodeproj -scheme wallhaven -configuration Debug build
@@ -212,8 +218,13 @@ gh release upload "v$VERSION" build/release/SHA256SUMS.txt --repo RoaycL/Scena
 ## 致谢
 
 - [webwallgl](https://github.com/oneincase/webwallgl)（MIT）：Wallpaper Engine 场景与网页渲染。
+- [WallpaperMachine](https://github.com/MMFoundation/WallpaperMachine)（GPL-3.0-only）：原生 Metal 场景引擎，作为单独的动态库使用；依赖许可见应用内 `scene-engine-licenses.txt`。
 - [Kingfisher](https://github.com/onevcat/Kingfisher)（MIT）：图片加载与缓存。
 - [SteamKit2](https://github.com/SteamRE/SteamKit)（LGPL）：源码开发版的 Steam 扫码认证与社区会话；通过独立进程调用，依赖许可见应用内 `Contents/Resources/SteamService/`。
 - [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine)、[RePKG](https://github.com/notscuffed/repkg)：目录与格式约定参考。
+
+## 许可
+
+Scena 以 [GPL-3.0](LICENSE) 许可发布。安装包不包含 Wallpaper Engine 的共享资源。
 
 Scena 与 Steam、Wallpaper Engine、Wallhaven 均无官方关联。壁纸内容的版权归各自作者所有，请遵守作者及平台的使用要求。

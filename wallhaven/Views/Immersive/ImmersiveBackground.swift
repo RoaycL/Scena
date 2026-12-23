@@ -72,6 +72,7 @@ struct ImmersiveBackground: View {
 
 private struct BackgroundLayer: View {
     @AppStorage(WorkshopPlaybackPolicy.convertedVideoKey) private var useConvertedVideo = false
+    @ObservedObject private var propertyStore = WorkshopPropertyStore.shared
     let item: GalleryItem
     let staticOnly: Bool
     let showsPreviewCard: Bool
@@ -209,7 +210,7 @@ private struct BackgroundLayer: View {
                             onFailure()
                         }
                     }
-                    .id(workshopItem.localRevision)
+                    .id("\(workshopItem.localRevision ?? "")-\(propertyStore.revisions[workshopItem.id] ?? 0)")
                     .frame(width: size.width, height: size.height)
                     .opacity(isLiveReady ? 1 : 0)
                 }

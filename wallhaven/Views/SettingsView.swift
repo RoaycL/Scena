@@ -451,12 +451,78 @@ private struct LiveWallpaperSettings: View {
                 SettingsFootnote("声音只在主显示器播放。帧率只影响场景和网页类工坊壁纸，视频按原始帧率播放。")
             }
 
+            if SceneEngine.isSupported { SceneEngineSection(live: live) }
             LiveDisplaySection()
             WebDesktopInputSection()
             AutoPauseSection(live: live)
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
+    }
+}
+
+/// 原生场景引擎：开关和共享资源
+private struct SceneEngineSection: View {
+    @ObservedObject var live: LiveWallpaperController
+    @ObservedObject private var assets = SceneEngineAssets.shared
+    @AppStorage(SceneEngine.enabledKey) private var enabled = true
+    @AppStorage(SystemAudioTap.enabledKey) private var audioResponse = false
+
+    var body: some View {
+        Section {
+            Toggle("用原生引擎播放场景壁纸", isOn: $enabled)
+                .onChange(of: enabled) { live.reloadSceneRenderer() }
+            Toggle("让壁纸随系统声音变化", isOn: $audioResponse)
+                .disabled(!enabled)
+                .onChange(of: audioResponse) { live.reloadSceneRenderer() }
+            LabeledContent("共享资源") {
+                switch assets.state {
+                case .ready:
+                    Label("已安装", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                case .missing:
+                    actions(title: "从 Steam 下载")
+                case .failed:
+                    actions(title: "重试")
+                case .downloading(let received, let total):
+                    HStack {
+                        if total > 0 {
+                            ProgressView(value: Double(received), total: Double(total)).frame(width: 120)
+                            Text("\(received.formatted(.byteCount(style: .file))) / \(total.formatted(.byteCount(style: .file)))")
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        } else {
+                            ProgressView().controlSize(.small)
+                            Text("正在连接 Steam…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("取消") { assets.cancel() }
+                    }
+                }
+            }
+            if case .failed(let message) = assets.state {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            Text("场景引擎")
+        } footer: {
+            SettingsFootnote("需要 Wallpaper Engine 自带的着色器和材质。用扫码登录、已购买 Wallpaper Engine 的 Steam 账号下载，或选择已有的安装目录。未安装资源或引擎不支持的场景自动使用原来的渲染方式。随声音变化只对支持的场景生效，首次使用时系统会请求录制系统音频的权限；声音只用于实时分析，不会保存。")
+        }
+        .onAppear { assets.refresh() }
+        .onChange(of: assets.state) { old, new in
+            if new == .ready, old != .ready { live.reloadSceneRenderer() }
+        }
+    }
+
+    private func actions(title: String) -> some View {
+        HStack {
+            Button(title) { assets.download() }
+            Button("选择已有安装…") {
+                let panel = NSOpenPanel()
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.message = "选择 Wallpaper Engine 的安装目录或其中的 assets 文件夹"
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                if !assets.choose(url) { ToastCenter.shared.show("这个文件夹里没有完整的 Wallpaper Engine 共享资源", style: .error) }
+            }
+        }
     }
 }
 
@@ -1001,6 +1067,7 @@ private struct AboutSettings: View {
 
             Section {
                 LabeledContent("webwallgl") { Text("MIT · 工坊壁纸渲染").foregroundStyle(.secondary) }
+                LabeledContent("WallpaperMachine") { Text("GPL-3.0 · 原生场景引擎").foregroundStyle(.secondary) }
                 LabeledContent("Kingfisher") { Text("MIT · 图片加载与缓存").foregroundStyle(.secondary) }
             } header: {
                 Text("开源组件")
