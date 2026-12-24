@@ -1,3 +1,244 @@
+diff --git a/Renderer/Engine/src/Scene/MetalRender/MetalRender.mm b/Renderer/Engine/src/Scene/MetalRender/MetalRender.mm
+index 214c7e05d9f8..f143a6b733f4 100644
+--- a/Renderer/Engine/src/Scene/MetalRender/MetalRender.mm
++++ b/Renderer/Engine/src/Scene/MetalRender/MetalRender.mm
+@@ -2846,6 +2846,17 @@ bool encodeScaledCopy(id<MTLCommandBuffer> command, id<MTLTexture> source,
+     /// over finite colour into an image whose texels its blend gives back unchanged.
+     bool passLeavesTargetAsIs(std::size_t index, const uint8_t* uniform_base) const;
+     void markNoopDraws(const uint8_t* uniform_base);
++    /// Modified for Scena, 2026-12-24. Tells `video` which videos reach the picture this frame,
++    /// so that the others are not decoded. It only ever decides that: every draw is made as
++    /// before, so a wrong answer could hold a video still but never leave out a layer.
++    void markVisibleVideos(const uint8_t* uniform_base);
++    /// Whether pass `index` draws one of the stock image shaders with alpha 0. Those multiply what
++    /// they sample by `g_Color4` (`genericimage2` by `g_UserAlpha` too).
++    bool imageDrawHasZeroAlpha(std::size_t index, const uint8_t* uniform_base) const;
++    /// Whether what a pass writes to `target` ends up blended by its alpha: `target` is the
++    /// screen and the pass blends, or it is an effect buffer that only the layer's own effects
++    /// read, the last of which blends onto the screen.
++    bool alphaDecidesVisibility(std::size_t index, std::size_t depth = 0) const;
+ 
+     /// A clear that only a hidden layer's passes would see this frame: the clear of an effect
+     /// buffer, or a hidden draw's first-use clear, of a name no other name shares a trade,
+@@ -4891,6 +4902,120 @@ WallpaperScalingLayout scalingLayout(const Scene& scene, uint32_t width,
+     }
+ }
+ 
++bool MetalRender::Impl::alphaDecidesVisibility(std::size_t index, std::size_t depth) const
++{
++    const auto& desc = descriptions[index];
++    if (desc.kind != MetalPassKind::CustomShader || desc.depth_only || depth > 32) return false;
++    if (desc.target_key == scene_output_key)
++        return BlendKeepsDestinationAtZeroAlpha(ToMetalBlendState(desc.blend, desc.alpha_rule, 1));
++    if (! std::string_view(desc.target_key).starts_with(WE_EFFECT_PPONG_PREFIX)) return false;
++    // The buffers of a layer trade places, so a reader is one that follows, up to the next write.
++    bool read = false;
++    for (std::size_t i = index + 1; i < descriptions.size(); ++i) {
++        const auto& next = descriptions[i];
++        if (! next.enabled) continue;
++        if (next.source_key == desc.target_key) return false;
++        if (std::find(next.texture_keys.begin(), next.texture_keys.end(), desc.target_key) != next.texture_keys.end()) {
++            if (! alphaDecidesVisibility(i, depth + 1)) return false;
++            read = true;
++        }
++        if (next.target_key == desc.target_key) break;
++    }
++    return read;
++}
++
++bool MetalRender::Impl::imageDrawHasZeroAlpha(std::size_t index, const uint8_t* uniform_base) const
++{
++    const auto& desc = descriptions[index];
++    const auto& pass = prepared[index];
++    if (desc.node == nullptr || desc.node->Mesh() == nullptr) return false;
++    const auto* material = desc.node->Mesh()->MaterialForSlot(desc.material_slot);
++    if (material == nullptr || material->customShader.shader == nullptr) return false;
++    const std::string_view name = material->customShader.shader->name;
++    if (name != "genericimage2" && name != "genericimage3" && name != "genericimage4") return false;
++    const bool planes = index < video_plane_active.size() && video_plane_active[index] != 0;
++    const auto& reflection = planes ? pass.video_planes.reflection : pass.reflection;
++    const uint32_t size    = planes ? pass.video_planes.uniform_size : pass.uniform_size;
++    const uint8_t* uniforms = uniform_base == nullptr ? nullptr : uniform_base + pass.uniform_offset;
++    if (planes) {
++        const std::size_t slot = static_cast<std::size_t>(frame_slot) % kFramesInFlight;
++        if (slot >= pass.video_planes.uniform_ring.size()) return false;
++        uniforms = static_cast<const uint8_t*>(pass.video_planes.uniform_ring[slot].contents);
++    }
++    if (uniforms == nullptr) return false;
++    const auto zero = [&](std::string_view member_name, uint32_t component) {
++        const auto* member = reflection.member(member_name);
++        if (member == nullptr || member->array_count != 0 || component >= member->element_count) return false;
++        const uint32_t offset = member->offset + component * static_cast<uint32_t>(sizeof(float));
++        if (offset + sizeof(float) > size) return false;
++        float value = 1.0f;
++        std::memcpy(&value, uniforms + offset, sizeof(value));
++        return value == 0.0f;
++    };
++    return zero("g_Color4", 3) || (name == "genericimage2" && zero("g_UserAlpha", 0));
++}
++
++void MetalRender::Impl::markVisibleVideos(const uint8_t* uniform_base)
++{
++    if (video.empty()) return;
++    const auto name_of = [this](const std::string& key) {
++        const std::string* name = &key;
++        for (std::size_t step = 0; step < target_aliases.size(); ++step) {
++            const auto next = target_aliases.find(*name);
++            if (next == target_aliases.end()) break;
++            name = &next->second;
++        }
++        return *name;
++    };
++    // An image some pass of the list samples or copies matters only when such a pass does; every
++    // other image a pass writes is taken as seen, as are those a later frame reads.
++    std::unordered_set<std::string> read;
++    for (const auto& desc : descriptions) {
++        if (! desc.enabled) continue;
++        if (! desc.source_key.empty()) read.insert(name_of(desc.source_key));
++        for (const auto& key : desc.texture_keys)
++            if (! key.empty()) read.insert(name_of(key));
++        for (const auto& key : desc.cover_keys)
++            if (! key.empty()) read.insert(name_of(key));
++    }
++    read.erase(name_of(scene_output_key));
++    for (const auto& key : pinned_target_keys) read.erase(name_of(key));
++
++    std::unordered_set<std::string> seen;
++    std::vector<uint8_t>            taken(descriptions.size(), 0);
++    for (bool changed = true; changed;) {
++        changed = false;
++        // Backwards: a pass mostly feeds later ones, so one round nearly always does.
++        for (std::size_t i = descriptions.size(); i-- > 0;) {
++            const auto& desc = descriptions[i];
++            if (taken[i] != 0 || ! desc.enabled) continue;
++            if (desc.kind == MetalPassKind::CustomShader) {
++                if (i >= prepared.size() || ! passDraws(i) ||
++                    (imageDrawHasZeroAlpha(i, uniform_base) && alphaDecidesVisibility(i))) {
++                    continue;
++                }
++            } else if (desc.kind != MetalPassKind::Copy) {
++                continue;
++            }
++            const auto target = name_of(desc.target_key);
++            if (! desc.depth_only && read.contains(target) && ! seen.contains(target)) continue;
++            taken[i] = 1;
++            changed  = true;
++            if (! desc.source_key.empty()) seen.insert(name_of(desc.source_key));
++            for (const auto& key : desc.texture_keys)
++                if (! key.empty()) seen.insert(name_of(key));
++            for (const auto& key : desc.cover_keys)
++                if (! key.empty()) seen.insert(name_of(key));
++        }
++    }
++    std::set<std::string> visible;
++    for (const auto& desc : descriptions) {
++        for (const auto& key : desc.texture_keys)
++            if (! key.empty() && video.owns(key) && seen.contains(name_of(key))) visible.insert(key);
++    }
++    video.setVisible(visible);
++}
++
+ void MetalRender::Impl::planHiddenWork(const Scene& scene)
+ {
+     hidden_clear_at.assign(descriptions.size(), -1);
+@@ -9963,6 +10088,7 @@ explicit UniformDrawScope(IShaderValueUpdater* value) : updater(value) {
+         // From here on `passDraws` leaves out a draw whose uniforms make it write nothing: the
+         // geometry upload, the reuse plan's readers, the trades and the encoder all ask it.
+         impl.markNoopDraws(uniform_base);
++        impl.markVisibleVideos(uniform_base);
+ 
+         // After the uniform pass, never before it: the sprite clock and the
+         // node transforms advance in there, and a sample taken first would
+diff --git a/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.hpp b/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.hpp
+index a0c02080135c..fd582cf58b0e 100644
+--- a/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.hpp
++++ b/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.hpp
+@@ -8,6 +8,7 @@
+ 
+ #include <cstdint>
+ #include <map>
++#include <set>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -115,6 +116,11 @@ public:
+     /// image" -- the behaviour every consumer had before planes existed.
+     void setDemand(std::map<std::string, VideoConsumerDemand> demand);
+ 
++    /// Modified for Scena, 2026-12-24. The keys whose video reaches the picture this frame. One
++    /// that has not for `kDormantAfterFrames` frames keeps its last frame and stops decoding,
++    /// until the frame after it is named again.
++    void setVisible(const std::set<std::string>& keys);
++
+     /// True when at least one source is unpaused with a positive rate: the
+     /// scene must not idle, because its content changes without an event.
+     [[nodiscard]] bool advancesOnItsOwn() const;
+diff --git a/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.mm b/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.mm
+index 297727c3dd76..c11cf6df2b3e 100644
+--- a/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.mm
++++ b/Renderer/Engine/src/Scene/MetalRender/MetalVideoTextures.mm
+@@ -229,8 +229,14 @@ bool SupportedPixelFormat(std::uint32_t pixel_format, PixelKind* kind)
+     video::VideoFrameSelectionTracker          selection;
+     std::uint64_t                              reported_decode_outputs { 0 };
+     std::uint64_t                              reported_seeks { 0 };
++    /// Frames in a row in which nothing that is drawn showed this video.
++    std::uint32_t                              unseen_frames { 0 };
++    bool                                       dormant { false };
+ };
+ 
++/// Long enough that a layer that blinks does not stop and start its decoder.
++constexpr std::uint32_t kDormantAfterFrames = 30;
++
+ } // namespace video_detail
+ 
+ using namespace video_detail;
+@@ -614,6 +620,7 @@ void publishSourceIdentity()
+         // The decoder and what has been reported of its work, so that taking it
+         // back reports only what it does from here. The imported frame, the
+         // destinations and the texture belong to the graph that is going.
++        entry.source->setDormant(false);
+         VideoSourceEntry kept;
+         kept.source                  = std::move(entry.source);
+         kept.selection               = entry.selection;
+@@ -647,6 +654,20 @@ void publishSourceIdentity()
+     m_state->demand = std::move(demand);
+ }
+ 
++void MetalVideoTextures::setVisible(const std::set<std::string>& keys)
++{
++    for (auto& [key, entry] : m_state->sources) {
++        if (! entry.source) continue;
++        entry.unseen_frames = keys.contains(key) ? 0 : std::min(entry.unseen_frames + 1, kDormantAfterFrames);
++        const bool dormant  = entry.unseen_frames >= kDormantAfterFrames;
++        if (dormant == entry.dormant) continue;
++        entry.dormant = dormant;
++        entry.source->setDormant(dormant);
++        LOG_INFO("video texture \"%s\" %s", key.c_str(),
++                 dormant ? "is not visible: decoding stopped" : "is visible again: decoding resumed");
++    }
++}
++
+ bool MetalVideoTextures::advancesOnItsOwn() const
+ {
+     for (const auto& [key, entry] : m_state->sources) {
+@@ -788,6 +809,17 @@ void publishSourceIdentity()
+             const auto effective = state.playbackFor(scene, key);
+             entry.advancing = ! effective.paused && effective.rate > 0.0f;
+ 
++            if (entry.dormant && entry.has_import && entry.current) {
++                const auto wanted = state.demand.find(key);
++                const VideoConsumerDemand demand =
++                    wanted == state.demand.end() ? VideoConsumerDemand {} : wanted->second;
++                if (entry.demand_independent ||
++                    (entry.satisfied.planes == demand.planes && entry.satisfied.rgb == demand.rgb)) {
++                    pending->bundles.push_back(entry.current);
++                    continue;
++                }
++            }
++
+             if (! entry.source->syncPlayback(effective, error)) return false;
+             if (! entry.source->refreshFrame(error)) return false;
+ 
 diff --git a/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp b/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp
 index df578273e79b..0c159a545cb8 100644
 --- a/Renderer/Engine/src/Scene/Parse/WPSceneParser.cpp
@@ -38,3 +279,70 @@ index df578273e79b..0c159a545cb8 100644
          runtime->SetTextBackgroundAlphaBinding(plan.key,
              [runtime, playback](const std::shared_ptr<SceneMaterial>& material, bool enabled) {
                  if (enabled) runtime->RegisterMaterialAlphaAnimation(material, playback);
+diff --git a/Renderer/Engine/src/Video/ClockedVideoSource.cpp b/Renderer/Engine/src/Video/ClockedVideoSource.cpp
+index e28bbab5c05a..7de8d370edde 100644
+--- a/Renderer/Engine/src/Video/ClockedVideoSource.cpp
++++ b/Renderer/Engine/src/Video/ClockedVideoSource.cpp
+@@ -248,6 +248,15 @@ VideoSourceStats ClockedVideoSource::sourceStats() const
+     };
+ }
+ 
++void ClockedVideoSource::setDormant(bool dormant)
++{
++    std::lock_guard lock(m_mutex);
++    if (m_dormant == dormant) return;
++    m_dormant = dormant;
++    if (dormant) clearPendingFramesLocked();
++    m_condition.notify_all();
++}
++
+ void ClockedVideoSource::stop()
+ {
+     // Published before the lock so the decode thread's inner loops and any
+@@ -509,8 +518,9 @@ void ClockedVideoSource::decodeLoop()
+             std::unique_lock lock(m_mutex);
+             // Nothing to do (queue full, display filled, no seek asked for): no work and no timer.
+             m_condition.wait(lock, [this] {
+-                return m_stop_requested || m_seek.unclaimed ||
+-                       m_pending_frames.size() < kDecodedFrameQueueCapacity || !m_display_frame_ready;
++                return m_stop_requested ||
++                       (!m_dormant && (m_seek.unclaimed || m_pending_frames.size() < kDecodedFrameQueueCapacity ||
++                                       !m_display_frame_ready));
+             });
+             if (m_stop_requested) return;
+             ticket = m_seek.epoch;
+diff --git a/Renderer/Engine/src/Video/ClockedVideoSource.hpp b/Renderer/Engine/src/Video/ClockedVideoSource.hpp
+index 7be6a0e86c16..8e4a7ac9cc88 100644
+--- a/Renderer/Engine/src/Video/ClockedVideoSource.hpp
++++ b/Renderer/Engine/src/Video/ClockedVideoSource.hpp
+@@ -39,6 +39,7 @@ public:
+     [[nodiscard]] uint64_t loopCount() const override;
+     [[nodiscard]] double frameDurationSeconds() const override;
+     [[nodiscard]] VideoSourceStats sourceStats() const override;
++    void setDormant(bool dormant) override;
+ 
+ private:
+     static constexpr size_t kDecodedFrameQueueCapacity = 8;
+@@ -152,6 +153,7 @@ private:
+     SeekLedger                       m_seek;
+     bool                             m_running { false };
+     bool                             m_stop_requested { false };
++    bool                             m_dormant { false };
+     bool                             m_primed { false };
+     /// Counted in `OpenVideoDecoderCount` from a successful prime until destruction.
+     bool                             m_counted_open { false };
+diff --git a/Renderer/Engine/src/Video/VideoTextureSource.hpp b/Renderer/Engine/src/Video/VideoTextureSource.hpp
+index d4872acd7f68..80d3e6e3d3e1 100644
+--- a/Renderer/Engine/src/Video/VideoTextureSource.hpp
++++ b/Renderer/Engine/src/Video/VideoTextureSource.hpp
+@@ -101,6 +101,10 @@ public:
+     /// frame clock uses it to stop rendering more often than the content
+     /// changes; an unknown period keeps the fixed cadence.
+     [[nodiscard]] virtual double frameDurationSeconds() const = 0;
++    /// Modified for Scena, 2026-12-24. Dormant: nothing that is drawn shows this video, so the
++    /// source stops decoding and lets go of the frames it decoded ahead. The frame on display
++    /// stays. The first `refreshFrame` after waking seeks to the clock as after any other gap.
++    virtual void setDormant(bool) {}
+     /// Running totals of the work this source has done. Sources that cannot
+     /// account for themselves report zeroes, which read as "not observable"
+     /// rather than "no work".
